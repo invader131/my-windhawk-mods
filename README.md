@@ -51,9 +51,9 @@ stay retrievable without cluttering the main list:
 
 | Mod | Last version |
 |---|---|
-| [Battery Charge 98% Notification](./archive/battery-charge-98-notification/) | 1.0 |
-| [Hide Explorer Taskbar Icon](./archive/hide-explorer-taskbar-icon/) | 0.1.0 |
-| [REAPER Hide Menu](./archive/reaper-hide-menu/) | 1.0.0 |
+| [Battery 98% Charging Notification](./archive/battery-charge-98-notification/) | 1.0 |
+| [Hide File Explorer taskbar icon](./archive/hide-explorer-taskbar-icon/) | 0.1.0 |
+| [REAPER - Hide Native Menu Bar](./archive/reaper-hide-menu/) | 1.0.0 |
 
 ## Installation
 
