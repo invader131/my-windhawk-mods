@@ -87,7 +87,8 @@ stay retrievable without cluttering the main list:
 ## Installation
 
 1. Install [Windhawk](https://windhawk.net/).
-2. Open the `.wh.cpp` file of the mod you want and copy its contents.
+2. Open the `.wh.cpp` file of the mod you want and copy its contents — grab it from the folder
+   above, or download a whole category archive from the [Releases](https://github.com/invader131/my-windhawk-mods/releases) page.
 3. In Windhawk, use **Create New Mod** (or the mod's *Advanced* tab → *Edit source*) and paste the code.
 4. Compile, enable, and configure the mod's settings.
 
