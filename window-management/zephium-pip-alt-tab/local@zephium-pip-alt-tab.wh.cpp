@@ -1,17 +1,17 @@
 ﻿// ==WindhawkMod==
 // @id              zephium-pip-alt-tab
-// @name            Zephium: PiP window merging + Win+Alt+P
-// @description     Zephium's picture-in-picture window is a separate WebView2 top-level window, so Alt+Tab lists it next to Zephium. This mod folds it into the Zephium entry (tool window style, re-applied if the app resets it) and adds a global Win+Alt+P shortcut that toggles PiP for the video playing in Zephium.
-// @version         1.0.0
+// @name            Zephium: PiP window merging
+// @description     Zephium's picture-in-picture window is a separate WebView2 top-level window, so Alt+Tab lists it next to Zephium. This mod folds it into the Zephium entry by marking it as a tool window, re-applying the style if the app resets it.
+// @version         1.1.0
 // @author          invader131
 // @include         windhawk.exe
 // @architecture    x86-64
-// @compilerOptions -luser32 -lole32 -loleaut32 -luuid
+// @compilerOptions -luser32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
 /*
-# Zephium: PiP window merging + Win+Alt+P
+# Zephium: PiP window merging
 
 Zephium (Tauri + WebView2) implements Picture-in-Picture by letting Chromium
 create its native video overlay window. That window belongs to
@@ -19,11 +19,7 @@ create its native video overlay window. That window belongs to
 top-level window - which is why it gets its own entry in Alt+Tab / Task View.
 
 This mod runs as a **tool mod** inside `windhawk.exe` (nothing is injected into
-Zephium or WebView2) and does two things.
-
-## 1. Folds the PiP window into the Zephium entry
-
-A 300 ms poller looks for Zephium's PiP window:
+Zephium or WebView2). A 300 ms poller looks for Zephium's PiP window:
 
 * class `Chrome_WidgetWin_1`
 * owned by a process whose ancestry contains `zephium-desktop.exe` (normally
@@ -40,32 +36,6 @@ is unloaded.
 
 Because the window is not given an owner, the overlay stays visible while the
 Zephium window is minimized (an owned window would be hidden with its owner).
-
-## 2. Win+Alt+P toggles PiP
-
-Zephium has no PiP keyboard action (its keymap only has play/pause/seek), so the
-shortcut drives the app's own UI:
-
-1. find the Zephium window and its "Now playing" media player through UI
-   Automation,
-2. park the mouse over the player for a moment so its hover-only control row
-   appears,
-3. press the "Picture in picture" button (UI Automation `Invoke`, then
-   `LegacyIAccessible::DoDefaultAction`, then a real click as a fallback),
-4. put the mouse cursor back where it was.
-
-The same hotkey leaves PiP again when it is already open.
-
-Notes and limitations:
-
-* The "Now playing" player lives in Zephium's browser sidebar, so the sidebar
-  must be open and the Zephium window must be reachable on screen (not fully
-  covered by other windows) for the shortcut to work. If the player or the
-  button cannot be found, the mod only writes a line to its log and does not
-  click anywhere.
-* `Win+Alt+P` is registered with `MOD_NOREPEAT`. If another program already
-  owns it, the mod logs `RegisterHotKey failed` and feature 1 keeps working.
-* Both features can be switched off in the mod settings.
 */
 // ==/WindhawkMod==
 
@@ -77,20 +47,13 @@ Notes and limitations:
     Sets WS_EX_TOOLWINDOW on Zephium's WebView2 picture-in-picture window so it
     stops appearing as a separate Alt+Tab / Task View entry and gets no taskbar
     button. The overlay itself keeps floating on top.
-- enable-hotkey: true
-  $name: Win+Alt+P toggles picture-in-picture
-  $description: >-
-    Global hotkey that opens/closes PiP through Zephium's "Now playing" player.
-    Needs the browser sidebar open and the Zephium window visible on screen.
 */
 // ==/WindhawkModSettings==
 
 #define _WIN32_WINNT 0x0A00
 
 #include <windows.h>
-#include <oleauto.h>
 #include <tlhelp32.h>
-#include <uiautomation.h>
 #include <windhawk_api.h>
 #include <windhawk_tool_mod.h>
 
@@ -106,42 +69,14 @@ Notes and limitations:
 namespace {
 
 // ---------------------------------------------------------------------------
-// UIA GUIDs - the MinGW import libraries in Windhawk's compiler don't export
-// the UIAutomation CLSIDs/IIDs, so define the two we need locally.
-// ---------------------------------------------------------------------------
-
-const CLSID kClsidCUIAutomation = {
-    0xff48dba4, 0x60ef, 0x4201,
-    {0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e}};
-
-const IID kIidIUIAutomation = {
-    0x30cbe57d, 0xd9d0, 0x452a,
-    {0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee}};
-
-const IID kIidIUIAutomation2 = {
-    0x34723aff, 0x0c9d, 0x49d0,
-    {0x98, 0x96, 0x7a, 0xb5, 0x2d, 0xf8, 0xcd, 0x8a}};
-
-// Bound every cross-process UIA call so a hung Zephium can never block mod
-// unload for longer than the uninit timeout.
-constexpr int kUiaTimeoutMs = 2000;
-
-// ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
 constexpr wchar_t kZephiumExe[] = L"zephium-desktop.exe";
 constexpr wchar_t kWebViewExe[] = L"msedgewebview2.exe";
 constexpr wchar_t kPipClass[] = L"Chrome_WidgetWin_1";
-constexpr wchar_t kZephiumMainClass[] = L"Tauri Window";
-constexpr wchar_t kZephiumMainTitle[] = L"Zephium";
-
-constexpr int kHotkeyId = 0x5A50;  // 'ZP'
-constexpr UINT kHotkeyVk = 'P';
-constexpr UINT kHotkeyMods = MOD_WIN | MOD_ALT | MOD_NOREPEAT;
 
 constexpr DWORD kPollIntervalMs = 300;
-constexpr DWORD kHoverTimeoutMs = 1500;
 
 // ---------------------------------------------------------------------------
 // Globals
@@ -151,10 +86,8 @@ std::atomic<bool> g_stop{false};
 HANDLE g_stopEvent = nullptr;
 
 HANDLE g_pollThread = nullptr;
-HANDLE g_hotkeyThread = nullptr;
 
 std::atomic<bool> g_hideFromAltTab{true};
-std::atomic<bool> g_enableHotkey{true};
 
 // Windows whose extended style we changed, with the style they had before.
 struct StyleChange {
@@ -189,11 +122,6 @@ std::wstring ToLower(std::wstring s) {
         c = (wchar_t)towlower(c);
     }
     return s;
-}
-
-bool StartsWithNoCase(const std::wstring& s, const wchar_t* prefix) {
-    size_t n = wcslen(prefix);
-    return s.size() >= n && _wcsnicmp(s.c_str(), prefix, n) == 0;
 }
 
 bool ContainsNoCase(const std::wstring& s, const wchar_t* needle) {
@@ -252,20 +180,6 @@ void ResetLogFile() {
     DeleteFileW(path.c_str());
 }
 
-void EnablePerMonitorDpi() {    using SetDpiAwarenessContextT = BOOL(WINAPI*)(HANDLE);
-    HMODULE user32 = GetModuleHandleW(L"user32.dll");
-    if (!user32) {
-        return;
-    }
-    auto setContext = reinterpret_cast<SetDpiAwarenessContextT>(
-        GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
-    if (setContext) {
-        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2; fails harmlessly if the
-        // process already has an awareness context from its manifest.
-        setContext((HANDLE)-4);
-    }
-}
-
 // Process snapshot: pid -> {parent pid, image name}. One snapshot per poll
 // tick keeps the ancestry walk cheap even with many windows around.
 class ProcSnapshot {
@@ -322,7 +236,7 @@ class ProcSnapshot {
 };
 
 // ---------------------------------------------------------------------------
-// Feature 1: keep the PiP window out of Alt+Tab / Task View
+// Keep the PiP window out of Alt+Tab / Task View
 // ---------------------------------------------------------------------------
 
 bool IsZephiumPipWindow(HWND hwnd, const ProcSnapshot& procs,
@@ -411,7 +325,7 @@ void ApplyToolWindowStyle(HWND hwnd, LONG_PTR ex) {
                      SWP_NOOWNERZORDER);
 
     Log(L"PiP window %p: exstyle 0x%llX -> 0x%llX (tool window)",
-           (void*)hwnd, (unsigned long long)ex, (unsigned long long)want);
+        (void*)hwnd, (unsigned long long)ex, (unsigned long long)want);
 }
 
 struct PollContext {
@@ -441,7 +355,6 @@ BOOL CALLBACK PollEnumProc(HWND hwnd, LPARAM lParam) {
 }
 
 DWORD WINAPI PollThreadProc(void* /*param*/) {
-    EnablePerMonitorDpi();
     Log(L"PiP poller started (%lu ms)", kPollIntervalMs);
 
     ProcSnapshot procs;
@@ -458,7 +371,7 @@ DWORD WINAPI PollThreadProc(void* /*param*/) {
             if (ctx.pipHwnd != lastPip) {
                 if (ctx.pipHwnd) {
                     Log(L"PiP window detected: %p%s", (void*)ctx.pipHwnd,
-                           ctx.merged ? L"" : L" (already merged)");
+                        ctx.merged ? L"" : L" (already merged)");
                 } else if (lastPip) {
                     Log(L"PiP window gone");
                 }
@@ -482,540 +395,13 @@ DWORD WINAPI PollThreadProc(void* /*param*/) {
 }
 
 // ---------------------------------------------------------------------------
-// Cursor helpers for the hotkey
-// ---------------------------------------------------------------------------
-
-void MoveCursorTo(int x, int y) {
-    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    if (vw < 2 || vh < 2) {
-        return;
-    }
-
-    INPUT in = {};
-    in.type = INPUT_MOUSE;
-    in.mi.dwFlags =
-        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-    in.mi.dx = MulDiv(x - vx, 65535, vw - 1);
-    in.mi.dy = MulDiv(y - vy, 65535, vh - 1);
-    SendInput(1, &in, sizeof(in));
-}
-
-bool ClickAt(int x, int y, const ProcSnapshot& procs) {
-    // Never click blind: if another window covers the button, the click would
-    // land in that window instead.
-    POINT pt = {x, y};
-    HWND under = WindowFromPoint(pt);
-    DWORD pid = under ? WindowPid(under) : 0;
-    if (pid == 0 || !procs.HasSelfOrAncestorExe(pid, kZephiumExe)) {
-        Log(L"click point %d,%d is not over Zephium (hwnd %p, pid %lu), "
-               L"skipping the fallback click",
-               x, y, (void*)under, pid);
-        return false;
-    }
-
-    MoveCursorTo(x, y);
-    Sleep(25);
-
-    INPUT in[2] = {};
-    in[0].type = INPUT_MOUSE;
-    in[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    in[1].type = INPUT_MOUSE;
-    in[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    SendInput(2, in, sizeof(INPUT));
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// Feature 2: Win+Alt+P toggle through Zephium's "Now playing" player
-// ---------------------------------------------------------------------------
-
-class UiaSession {
-   public:
-    UiaSession() {
-        HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        if (SUCCEEDED(hr)) {
-            shouldUninit_ = true;
-        } else if (hr != RPC_E_CHANGED_MODE) {
-            Log(L"CoInitializeEx failed: 0x%lX", hr);
-            return;
-        }
-        hr = CoCreateInstance(kClsidCUIAutomation, nullptr,
-                              CLSCTX_INPROC_SERVER, kIidIUIAutomation,
-                              (void**)&uia_);
-        if (FAILED(hr) || !uia_) {
-            Log(L"CoCreateInstance(CUIAutomation) failed: 0x%lX", hr);
-            uia_ = nullptr;
-            return;
-        }
-        IUIAutomation2* uia2 = nullptr;
-        if (SUCCEEDED(uia_->QueryInterface(kIidIUIAutomation2, (void**)&uia2)) &&
-            uia2) {
-            uia2->put_ConnectionTimeout(kUiaTimeoutMs);
-            uia2->put_TransactionTimeout(kUiaTimeoutMs);
-            uia2->Release();
-        }
-        hr = uia_->CreateTrueCondition(&trueCondition_);
-        if (FAILED(hr)) {
-            trueCondition_ = nullptr;
-        }
-    }
-
-    ~UiaSession() {
-        if (trueCondition_) {
-            trueCondition_->Release();
-        }
-        if (uia_) {
-            uia_->Release();
-        }
-        if (shouldUninit_) {
-            CoUninitialize();
-        }
-    }
-
-    UiaSession(const UiaSession&) = delete;
-    UiaSession& operator=(const UiaSession&) = delete;
-
-    IUIAutomationElement* ElementFromHandle(HWND hwnd) const {
-        if (!uia_) {
-            return nullptr;
-        }
-        IUIAutomationElement* el = nullptr;
-        if (FAILED(uia_->ElementFromHandle(hwnd, &el)) || !el) {
-            return nullptr;
-        }
-        return el;
-    }
-
-    IUIAutomationCondition* TrueCondition() const { return trueCondition_; }
-
-   private:
-    IUIAutomation* uia_ = nullptr;
-    IUIAutomationCondition* trueCondition_ = nullptr;
-    bool shouldUninit_ = false;
-};
-
-std::wstring ElementName(IUIAutomationElement* el) {
-    BSTR name = nullptr;
-    std::wstring result;
-    if (SUCCEEDED(el->get_CurrentName(&name)) && name) {
-        result = name;
-    }
-    if (name) {
-        SysFreeString(name);
-    }
-    return result;
-}
-
-std::wstring ElementClass(IUIAutomationElement* el) {
-    BSTR cls = nullptr;
-    std::wstring result;
-    if (SUCCEEDED(el->get_CurrentClassName(&cls)) && cls) {
-        result = cls;
-    }
-    if (cls) {
-        SysFreeString(cls);
-    }
-    return result;
-}
-
-// First descendant of `root` whose class name starts with `classPrefix`.
-IUIAutomationElement* FindByClassPrefix(const UiaSession& session,
-                                        IUIAutomationElement* root,
-                                        const wchar_t* classPrefix) {
-    if (!session.TrueCondition() || !root) {
-        return nullptr;
-    }
-
-    IUIAutomationElementArray* all = nullptr;
-    if (FAILED(root->FindAll(TreeScope_Descendants, session.TrueCondition(),
-                             &all)) ||
-        !all) {
-        return nullptr;
-    }
-
-    IUIAutomationElement* found = nullptr;
-    int length = 0;
-    all->get_Length(&length);
-    for (int i = 0; i < length && !found; i++) {
-        IUIAutomationElement* el = nullptr;
-        if (FAILED(all->GetElement(i, &el)) || !el) {
-            continue;
-        }
-        if (StartsWithNoCase(ElementClass(el), classPrefix)) {
-            found = el;  // caller releases
-        } else {
-            el->Release();
-        }
-    }
-    all->Release();
-    return found;
-}
-
-// The "Picture in picture" control only exists in the accessibility tree while
-// the player is hovered (it is a hover-only control row).
-IUIAutomationElement* FindPipButton(const UiaSession& session,
-                                    IUIAutomationElement* root,
-                                    std::wstring* seenControls) {
-    if (!session.TrueCondition() || !root) {
-        return nullptr;
-    }
-
-    IUIAutomationElementArray* all = nullptr;
-    if (FAILED(root->FindAll(TreeScope_Descendants, session.TrueCondition(),
-                             &all)) ||
-        !all) {
-        return nullptr;
-    }
-
-    IUIAutomationElement* found = nullptr;
-    int length = 0;
-    all->get_Length(&length);
-    for (int i = 0; i < length; i++) {
-        IUIAutomationElement* el = nullptr;
-        if (FAILED(all->GetElement(i, &el)) || !el) {
-            continue;
-        }
-
-        std::wstring name = ElementName(el);
-        std::wstring cls = ElementClass(el);
-        if (seenControls && StartsWithNoCase(cls, L"media-control") &&
-            !name.empty()) {
-            *seenControls += L"[" + name + L"] ";
-        }
-
-        bool isPip = ContainsNoCase(name, L"picture in picture") ||
-                     ContainsNoCase(name, L"picture-in-picture") ||
-                     ContainsNoCase(name, L"bild-in-bild") ||
-                     _wcsicmp(name.c_str(), L"pip") == 0;
-        if (isPip && !found) {
-            found = el;
-        } else {
-            el->Release();
-        }
-    }
-    all->Release();
-    return found;
-}
-
-// Returns true when the button was activated through UI Automation.
-bool InvokeElement(IUIAutomationElement* el, int x, int y,
-                   const ProcSnapshot& procs) {
-    IUnknown* pattern = nullptr;
-
-    if (SUCCEEDED(el->GetCurrentPattern(UIA_InvokePatternId, &pattern)) &&
-        pattern) {
-        auto* invoke = static_cast<IUIAutomationInvokePattern*>(pattern);
-        HRESULT hr = invoke->Invoke();
-        pattern->Release();
-        if (SUCCEEDED(hr)) {
-            Log(L"PiP button pressed via InvokePattern");
-            return true;
-        }
-        Log(L"InvokePattern::Invoke failed: 0x%lX", hr);
-    }
-
-    if (SUCCEEDED(el->GetCurrentPattern(UIA_LegacyIAccessiblePatternId,
-                                        &pattern)) &&
-        pattern) {
-        auto* legacy =
-            static_cast<IUIAutomationLegacyIAccessiblePattern*>(pattern);
-        HRESULT hr = legacy->DoDefaultAction();
-        pattern->Release();
-        if (SUCCEEDED(hr)) {
-            Log(L"PiP button pressed via LegacyIAccessible::DoDefaultAction");
-            return true;
-        }
-        Log(L"LegacyIAccessible::DoDefaultAction failed: 0x%lX", hr);
-    }
-
-    Log(L"no invokable pattern on the PiP button, falling back to a click");
-    ClickAt(x, y, procs);
-    return false;
-}
-
-HWND FindZephiumMainWindow(const ProcSnapshot& procs) {
-    struct Ctx {
-        const ProcSnapshot* procs;
-        HWND found;
-    } ctx = {&procs, nullptr};
-
-    EnumWindows(
-        [](HWND hwnd, LPARAM lParam) -> BOOL {
-            auto* c = reinterpret_cast<Ctx*>(lParam);
-            if (!IsWindowVisible(hwnd)) {
-                return TRUE;
-            }
-            if (WindowClass(hwnd) != kZephiumMainClass) {
-                return TRUE;
-            }
-            wchar_t title[256] = {};
-            GetWindowTextW(hwnd, title, ARRAYSIZE(title));
-            if (wcscmp(title, kZephiumMainTitle) != 0) {
-                return TRUE;
-            }
-            DWORD pid = WindowPid(hwnd);
-            if (!c->procs->HasSelfOrAncestorExe(pid, kZephiumExe)) {
-                return TRUE;
-            }
-            c->found = hwnd;
-            return FALSE;
-        },
-        reinterpret_cast<LPARAM>(&ctx));
-
-    return ctx.found;
-}
-
-bool FindPipWindow(const ProcSnapshot& procs, HWND* outHwnd) {
-    struct Ctx {
-        const ProcSnapshot* procs;
-        HWND found;
-    } ctx = {&procs, nullptr};
-
-    EnumWindows(
-        [](HWND hwnd, LPARAM lParam) -> BOOL {
-            auto* c = reinterpret_cast<Ctx*>(lParam);
-            LONG_PTR ex = 0;
-            if (IsZephiumPipWindow(hwnd, *c->procs, &ex)) {
-                c->found = hwnd;
-                return FALSE;
-            }
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&ctx));
-
-    *outHwnd = ctx.found;
-    return ctx.found != nullptr;
-}
-
-void TogglePip() {
-    ProcSnapshot procs;
-    procs.Refresh();
-
-    HWND pipBefore = nullptr;
-    bool wasInPip = FindPipWindow(procs, &pipBefore);
-    Log(L"toggle request (PiP %s)", wasInPip ? L"is open" : L"is closed");
-
-    if (wasInPip && pipBefore) {
-        // Leaving PiP: the in-app button may be gone while the overlay is up,
-        // so ask the overlay window itself to close (Chromium exits PiP).
-        Log(L"closing PiP window %p with WM_CLOSE", (void*)pipBefore);
-        PostMessageW(pipBefore, WM_CLOSE, 0, 0);
-        Sleep(700);
-        procs.Refresh();
-        HWND pipAfter = nullptr;
-        if (!FindPipWindow(procs, &pipAfter)) {
-            Log(L"PiP closed");
-            return;
-        }
-        Log(L"WM_CLOSE did not close PiP, trying the player button");
-    }
-
-    HWND main = FindZephiumMainWindow(procs);
-    if (!main) {
-        Log(L"Zephium main window not found");
-        return;
-    }
-
-    UiaSession session;
-    IUIAutomationElement* root = session.ElementFromHandle(main);
-    if (!root) {
-        Log(L"UI Automation could not attach to Zephium (%p)", (void*)main);
-        return;
-    }
-
-    // The PiP control lives in the sidebar's "Now playing" player; search only
-    // inside it so an unrelated button elsewhere in Zephium is never pressed.
-    IUIAutomationElement* player =
-        FindByClassPrefix(session, root, L"media-player");
-    if (!player) {
-        root->Release();
-        Log(L"no 'Now playing' player found - is the browser sidebar open "
-               L"and a video loaded?");
-        return;
-    }
-
-    RECT pr = {};
-    player->get_CurrentBoundingRectangle(&pr);
-    if (pr.right <= pr.left || pr.bottom <= pr.top) {
-        player->Release();
-        root->Release();
-        Log(L"'Now playing' player has an empty rect, giving up");
-        return;
-    }
-
-    int cx = pr.left + (pr.right - pr.left) / 2;
-    int cy = pr.top + (pr.bottom - pr.top) / 2;
-    Log(L"player rect %ld,%ld %ldx%ld", pr.left, pr.top, pr.right - pr.left,
-           pr.bottom - pr.top);
-
-    POINT savedCursor = {};
-    bool haveSavedCursor = GetCursorPos(&savedCursor) != FALSE;
-
-    IUIAutomationElement* button = FindPipButton(session, player, nullptr);
-    if (button) {
-        Log(L"PiP button already in the tree");
-    } else {
-        Log(L"hovering the player at %d,%d to reveal its controls", cx, cy);
-        MoveCursorTo(cx, cy);
-        Sleep(60);
-        MoveCursorTo(cx + 2, cy);
-
-        ULONGLONG start = GetTickCount64();
-        std::wstring seen;
-        while (!button && GetTickCount64() - start < kHoverTimeoutMs) {
-            Sleep(120);
-            button = FindPipButton(session, player, &seen);
-            if (!button) {
-                // The player may have re-rendered and invalidated `player`.
-                IUIAutomationElement* fresh =
-                    FindByClassPrefix(session, root, L"media-player");
-                if (fresh) {
-                    player->Release();
-                    player = fresh;
-                    button = FindPipButton(session, player, &seen);
-                }
-            }
-        }
-        Log(L"waited %llu ms for the PiP button",
-            (unsigned long long)(GetTickCount64() - start));
-        if (!button) {
-            Log(L"controls seen while hovering: %s",
-                   seen.empty() ? L"(none)" : seen.c_str());
-        }
-    }
-
-    if (button) {
-        RECT br = {};
-        button->get_CurrentBoundingRectangle(&br);
-        int bx = br.left + (br.right - br.left) / 2;
-        int by = br.top + (br.bottom - br.top) / 2;
-        Log(L"PiP button rect %ld,%ld %ldx%ld", br.left, br.top,
-            br.right - br.left, br.bottom - br.top);
-        InvokeElement(button, bx, by, procs);
-        button->Release();
-        Sleep(300);
-
-        // The app's button reports a successful DoDefaultAction without doing
-        // anything, so trust only the observable state change.
-        procs.Refresh();
-        HWND pipCheck = nullptr;
-        if (FindPipWindow(procs, &pipCheck) == wasInPip) {
-            Log(L"PiP state unchanged after the UIA invoke, retrying with a "
-                L"real click");
-            IUIAutomationElement* freshPlayer =
-                FindByClassPrefix(session, root, L"media-player");
-            IUIAutomationElement* freshButton =
-                freshPlayer ? FindPipButton(session, freshPlayer, nullptr)
-                            : nullptr;
-            if (freshButton) {
-                RECT fr = {};
-                freshButton->get_CurrentBoundingRectangle(&fr);
-                if (fr.right > fr.left && fr.bottom > fr.top) {
-                    ClickAt(fr.left + (fr.right - fr.left) / 2,
-                            fr.top + (fr.bottom - fr.top) / 2, procs);
-                }
-                freshButton->Release();
-            } else {
-                Log(L"PiP button is gone before the click retry");
-            }
-            if (freshPlayer) {
-                freshPlayer->Release();
-            }
-        }
-    } else {
-        Log(L"PiP button not found - is the Zephium window visible where the "
-               L"player is?");
-    }
-
-    player->Release();
-    root->Release();
-
-    if (haveSavedCursor) {
-        Sleep(100);
-        MoveCursorTo(savedCursor.x, savedCursor.y);
-    }
-
-    Sleep(400);
-    procs.Refresh();
-    HWND pipAfter = nullptr;
-    bool isInPip = FindPipWindow(procs, &pipAfter);
-    if (isInPip != wasInPip) {
-        Log(L"PiP is now %s", isInPip ? L"open" : L"closed");
-    } else {
-        Log(L"PiP state unchanged");
-    }
-}
-
-DWORD WINAPI HotkeyThreadProc(void* /*param*/) {
-    EnablePerMonitorDpi();
-
-    bool registered = false;
-    bool loggedFailure = false;
-    ULONGLONG lastAttempt = 0;
-
-    auto sync = [&]() {
-        bool want = g_enableHotkey.load(std::memory_order_relaxed);
-        if (want && !registered) {
-            // Retry slowly, and log a conflict only once.
-            ULONGLONG now = GetTickCount64();
-            if (now - lastAttempt < 5000) {
-                return;
-            }
-            lastAttempt = now;
-            registered =
-                RegisterHotKey(nullptr, kHotkeyId, kHotkeyMods, kHotkeyVk) != 0;
-            if (registered) {
-                Log(L"Win+Alt+P registered");
-                loggedFailure = false;
-            } else if (!loggedFailure) {
-                Log(L"RegisterHotKey(Win+Alt+P) failed: %lu - the shortcut "
-                       L"is probably taken by another program",
-                       GetLastError());
-                loggedFailure = true;
-            }
-        } else if (!want && registered) {
-            UnregisterHotKey(nullptr, kHotkeyId);
-            registered = false;
-            Log(L"Win+Alt+P unregistered");
-        }
-    };
-
-    MSG msg;
-    while (!g_stop.load(std::memory_order_relaxed)) {
-        sync();
-
-        HANDLE handles[1] = {g_stopEvent};
-        MsgWaitForMultipleObjects(g_stopEvent ? 1 : 0, handles, FALSE, 250,
-                                  QS_ALLINPUT);
-
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_HOTKEY && (int)msg.wParam == kHotkeyId) {
-                TogglePip();
-            }
-        }
-    }
-
-    if (registered) {
-        UnregisterHotKey(nullptr, kHotkeyId);
-        Log(L"Win+Alt+P unregistered");
-    }
-    return 0;
-}
-
-// ---------------------------------------------------------------------------
 // Settings / lifecycle
 // ---------------------------------------------------------------------------
 
 void LoadSettings() {
     // Defaults come from the settings YAML; Wh_GetIntSetting only returns
     // what is stored (0 when absent).
-    bool hide = Wh_GetIntSetting(L"hide-pip-from-alt-tab") != 0;
-    bool hotkey = Wh_GetIntSetting(L"enable-hotkey") != 0;
-    g_hideFromAltTab = hide;
-    g_enableHotkey = hotkey;
+    g_hideFromAltTab = Wh_GetIntSetting(L"hide-pip-from-alt-tab") != 0;
 }
 
 void RestoreAllStyles() {
@@ -1030,8 +416,8 @@ void RestoreAllStyles() {
             LONG_PTR ex = GetWindowLongPtrW(c.hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(c.hwnd, GWL_EXSTYLE, c.originalExStyle);
             Log(L"restored exstyle of %p: 0x%llX -> 0x%llX", (void*)c.hwnd,
-                   (unsigned long long)ex,
-                   (unsigned long long)c.originalExStyle);
+                (unsigned long long)ex,
+                (unsigned long long)c.originalExStyle);
         }
     }
     g_styleChanges.clear();
@@ -1061,20 +447,12 @@ BOOL WhTool_ModInit() {
         Log(L"CreateThread(poller) failed: %lu", GetLastError());
     }
 
-    g_hotkeyThread =
-        CreateThread(nullptr, 0, HotkeyThreadProc, nullptr, 0, nullptr);
-    if (!g_hotkeyThread) {
-        Log(L"CreateThread(hotkey) failed: %lu", GetLastError());
-    }
-
     return TRUE;
 }
 
 void WhTool_ModSettingsChanged() {
     LoadSettings();
-    Log(L"settings reloaded: hide=%d hotkey=%d", g_hideFromAltTab.load(),
-           g_enableHotkey.load());
-    // Both workers re-read the flags on every iteration, so nothing else to do.
+    Log(L"settings reloaded: hide=%d", g_hideFromAltTab.load());
 }
 
 void WhTool_ModUninit() {
@@ -1085,11 +463,6 @@ void WhTool_ModUninit() {
         SetEvent(g_stopEvent);
     }
 
-    if (g_hotkeyThread) {
-        WaitForSingleObject(g_hotkeyThread, 3000);
-        CloseHandle(g_hotkeyThread);
-        g_hotkeyThread = nullptr;
-    }
     if (g_pollThread) {
         WaitForSingleObject(g_pollThread, 3000);
         CloseHandle(g_pollThread);

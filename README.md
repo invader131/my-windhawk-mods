@@ -25,7 +25,7 @@ Layout: one folder per category, one folder per mod inside it, and the source fi
 | [macOS-style Alt+Tab](./window-management/macos-style-alt-tab/) | 1.0.0 | Replaces the Windows Alt+Tab switcher with a macOS-like icon row and a configurable pre-delay. |
 | [Slick Window Arrangement](./window-management/slick-window-arrangement/) | 1.1.0 | Sliding window animations and snapping using per-UI-thread hooks. |
 | [Win+Tab over elevated windows](./window-management/win-tab-elevated-relay/) | 1.0.3 | Makes the Mission Control mod catch `Win+Tab`/`Win+X` while an elevated window has focus, where UIPI blocks the gestures mod's own hook. |
-| [Zephium: PiP window merging + Win+Alt+P](./window-management/zephium-pip-alt-tab/) | 1.0.0 | Folds Zephium's WebView2 picture-in-picture window into the Zephium Alt+Tab entry, and `Win+Alt+P` toggles PiP through the app's "Now playing" player. |
+| [Zephium: PiP window merging](./window-management/zephium-pip-alt-tab/) | 1.1.0 | Folds Zephium's WebView2 picture-in-picture window into the Zephium Alt+Tab entry by marking it as a tool window. |
 
 ### Appearance (4)
 
