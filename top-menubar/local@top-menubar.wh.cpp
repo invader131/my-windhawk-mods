@@ -1,11 +1,12 @@
 // ==WindhawkMod==
 // @id              top-menubar
 // @name            Top Menu Bar
-// @description     macOS-style menu bar at the top of the screen with app menus, status items and Control Center
-// @version         0.32.0
+// @description     macOS-style menu bar with status items; per-app hooks detach native Win32 menu bars
+// @version         0.41.0
 // @author          Okan
-// @include         explorer.exe
-// @compilerOptions -lshell32 -lgdi32 -luser32 -lversion -lole32 -lwlanapi -liphlpapi -lcomctl32 -lcomdlg32 -ladvapi32 -ldwmapi -lgdiplus -lbthprops -luxtheme
+// @include         *
+// @exclude         windhawk.exe
+// @compilerOptions -lshell32 -lgdi32 -luser32 -lversion -lole32 -lwlanapi -liphlpapi -lcomctl32 -lcomdlg32 -ladvapi32 -ldwmapi -lgdiplus -lbthprops -luxtheme -loleaut32 -lruntimeobject -lsetupapi
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -28,6 +29,16 @@ Windows display language (German or English).
   - Modern apps get standard menus that send the usual keyboard shortcuts.
   - Desktop and File Explorer get Finder-like menus, including **Go** with
     quick access to Desktop, Documents, Downloads, This PC, Recycle Bin …
+- **Move app menus to the top bar / hide native menu bars** (off by default, *Bar → Left*):
+  a lightweight companion hook runs inside each targeted app process and intercepts its own
+  `SetMenu`, `GetMenu` and window-creation calls. Process-scoped WinEvent notifications discover
+  newly shown and destroyed windows without recurring desktop-wide scans. This prevents apps such as REAPER from
+  immediately re-attaching their native menu bar. The Explorer process receives the detached
+  menu and displays its real titles and commands in the top bar. It also works with custom-frame
+  top-level windows. Nested menu levels are exposed in the top-bar popup. Menus are restored
+  when the option is turned off, when the app is listed under *Exceptions* (exe names separated
+  by `;`) or when the mod is unloaded. Windhawk process exclusions, unsupported apps, and
+  protected/elevated processes may still prevent the hook from being loaded.
 
 ## Right side
 Every item can be shown or hidden and reordered:
@@ -41,13 +52,36 @@ Each item opens its own menu on click (or on hover, if enabled):
 - **Volume:** slider, mute, switch output device
 - **Bluetooth:** paired devices and their status
 - **Battery, keyboard layout, system** (CPU, RAM, drives)
-- **Tray:** all tray icons; click, right-click and double-click are passed to the app
+- **Tray:** all tray icons, drawn smoothly (see *Tray icon quality*); click, right-click and
+  double-click are passed to the app
 - **Control Center:** tiles for Wi-Fi, Bluetooth, media playback, lock,
-  screenshot, project, night light, notifications, plus sound and battery
+  screenshot, project, touchpad switch, notifications, plus sound and battery
 
 Scroll over the speaker to change the volume, middle-click to mute.
 
+**Output device icon:** an icon for the default output device appears next to the speaker:
+headphones / headset, speakers, a monitor (HDMI / DisplayPort), line out, digital out (S/PDIF),
+a network / remote device or a phone handset. The same icons are used in the sound menus.
+
+**Switch overlay:** when you switch the output device with Win+Alt+Space, a small overlay shows
+the icon and name of the new device (plus one dot per device in the cycle list). It is only shown
+when more than one device is selected for switching. Can be turned off in the settings.
+
+**Media buttons:** *previous · pause/play · next* buttons stay next to the speaker
+(the middle icon switches between pause and play depending on playback).
+
+## Control Center
+- **Wi-Fi / Bluetooth tiles:** like on macOS – click the round icon to switch the radio on/off,
+  click the rest of the tile to open the network / device list.
+- **Media tile:** shows the cover, title and artist of the current media session (Spotify, browser,
+  media player …) and the play / pause state. Needs the Windows media session API (C++/WinRT headers);
+  if they are not available the tile falls back to the plain "Media" look.
+
 ## Appearance
+- **macOS menus:** in the macOS icon style the menus are flat panels like on a Mac: thin separators,
+  small corner radius and a solid, rounded accent highlight with white text on hover. Control Center and the
+  clock keep their card layout. The hover color is the Windows accent color (Highlight = Windows accent),
+  your custom color, or macOS blue; "off" disables the hover highlight.
 - **Theme:** light, dark, like Windows (switches automatically) or custom colors
 - **Scaling:** 75–200 % for the bar and all menus
 - **Font weight:** automatic, light, regular, medium, semibold or bold
@@ -62,16 +96,36 @@ Scroll over the speaker to change the volume, middle-click to mute.
   maximized, the bar on that monitor is hidden *and* its reserved space is released,
   so the window uses the full screen height. Push the pointer against the top edge of the
   screen (GNOME-style) to show the bar again. The **Edge push strength** setting decides how
-  hard you have to push (0 = the bar appears the moment the pointer touches the edge). While
-  shown it pushes the window down and releases the space again once the pointer leaves it. The bar returns
+  hard you have to push (0 = the bar appears the moment the pointer touches the edge). Works
+  side by side with the "MacOS Style Dock" mod's push to show (the two share the mouse's raw
+  input, so each needs its own push on its own edge). While
+  shown it overlays the window without reserving space, then slides away once the pointer leaves it. The bar returns
   permanently as soon as no visible maximized window is left on that monitor
   (restored, minimized, closed or moved to another virtual desktop). The state is
   evaluated per monitor and re-checked every 250 ms, so it can never get stuck.
+
+## Tray icon quality (0.41.0)
+Apps give the tray icons that rarely match the size shown in the tray menu (a 32x32 icon in a
+14x14 slot, for example). Windows shrinks those with a coarse filter, so they look jagged.
+The tray menu now scales every icon itself with a high-quality filter (premultiplied alpha, so
+transparent edges get no dark halos). Scaled icons are cached, so hovering stays cheap.
+- **Setting:** *Status items → Tray icons → Icon quality (tray menu)*: Lanczos 3 (default, sharpest),
+  Lanczos 2 (less ringing at small sizes), Mitchell (smooth), Area (box) or Off (Windows default).
+- Adapted from the *Smooth Tray Icons* mod by frankinyu_SKETCH. That mod additionally smooths
+  the icons of the real Windows taskbar, which this mod does not touch.
+
+## Performance (0.40.4)
+- Slow Wi-Fi, Bluetooth, network-rate and drive-inventory queries run in a demand-driven worker.
+- Network rates are sampled once per second; full drive information is refreshed every 10 seconds
+  and only while the System menu is needed.
+- The default audio endpoint and volume interface are cached; media-session/metre checks run once per second.
+- Popups refresh when their displayed state changes, with action-specific fallback intervals for lists
+  that Windows does not notify about.
 */
 // ==/WindhawkModReadme==
 
 // Windhawk bindet windows.h bereits vorher ein – Zielversion auf Windows 10
-// anheben, damit GetIfTable2 (netioapi.h) verfügbar ist
+// anheben, damit die verwendeten Windows-10-APIs deklariert werden.
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #ifndef NTDDI_VERSION
@@ -80,22 +134,23 @@ Scroll over the speaker to change the volume, middle-click to mute.
 #undef _WIN32_IE
 #define _WIN32_IE 0x0A00
 
-#include <winsock2.h>
-#include <ws2ipdef.h>
 #include <windows.h>
+#include <tlhelp32.h>
+#include <setupapi.h>
 #include <iphlpapi.h>
-#include <netioapi.h>
 #include <shellapi.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <wlanapi.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
+#include <audiopolicy.h>
 #include <netlistmgr.h>
 #include <wincodec.h>
 #include <propsys.h>
 #include <dwmapi.h>
 #include <functional>
+#include <cstddef>
 #include <algorithm>
 #include <cmath>
 namespace Gdiplus { using std::min; using std::max; }  // NOLINT(misc-unused-using-decls) – von gdiplus.h benötigt (NOMINMAX)
@@ -105,10 +160,42 @@ namespace Gdiplus { using std::min; using std::max; }  // NOLINT(misc-unused-usi
 #include <string>
 #include <vector>
 #include <cwchar>
+#include <cstring>
 #include <initializer_list>
 #include <unordered_map>
+#include <unordered_set>
+
+// C++/WinRT: Medien-Sitzung (Cover/Titel) und Funkgeräte (WLAN/Bluetooth ein-/ausschalten).
+// Fehlen die Header, kompiliert die Mod trotzdem – nur diese Funktionen entfallen.
+#if __has_include(<winrt/Windows.Media.Control.h>) && __has_include(<winrt/Windows.Devices.Radios.h>) && __has_include(<winrt/Windows.Storage.Streams.h>)
+#define TMB_WINRT 1
+#include <winrt/base.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Media.Control.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Devices.Radios.h>
+#endif
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
+
+// Debug: logs functions that block the bar thread for >= 30 ms (see Windhawk mod log).
+// Set to 0 to disable.
+#define TMB_PERF_LOG 1
+#if TMB_PERF_LOG
+struct PerfScope {
+    const char* n;
+    ULONGLONG t0 = GetTickCount64();
+    explicit PerfScope(const char* name) : n(name) {}
+    ~PerfScope() {
+        ULONGLONG d = GetTickCount64() - t0;
+        if (d >= 30) Wh_Log(L"[slow] %S: %llu ms", n, (unsigned long long)d);
+    }
+};
+#define PERF() PerfScope _ps(__func__)
+#else
+#define PERF() ((void)0)
+#endif
 
 // ======================================================================
 // Sprache: Deutsch bei deutscher Systemsprache, sonst Englisch
@@ -131,6 +218,15 @@ static const TrEntry kTr[] = {
     {L"App-Menüs (Datei, Bearbeiten …)", L"App menus (File, Edit …)"}, {L"Datumsformat", L"Date format"},
     {L"Zeitformat", L"Time format"}, {L"Laufwerk", L"Drive"}, {L"Bilddatei", L"Image file"},
     {L"KW", L"W"},
+    {L"Medien-Tasten (bei Wiedergabe)", L"Media buttons (while playing)"},
+    {L"Symbol für Ausgabegerät", L"Output device icon"},
+    {L"Tastenkürzel Win+Alt+Leertaste", L"Hotkey Win+Alt+Space"},
+    {L"Anzeige beim Umschalten", L"Overlay when switching"},
+    {L"App-Menüs in obere Leiste verschieben", L"Move app menus to the top bar (hide native menu bars)"},
+    {L"Ausnahmen (z. B. app.exe; foo.exe)", L"Exceptions (e.g. app.exe; foo.exe)"},
+    {L"Tastenkürzel Shift+T+P (Touchpad)", L"Hotkey Shift+T+P (touchpad)"},
+    {L"Touchpad ein", L"Touchpad on"}, {L"Touchpad aus", L"Touchpad off"},
+    {L"Umschalten mit Win+Alt+Leertaste", L"Cycle with Win+Alt+Space"},
     // Einstellungsfenster
     {L"Menüleiste", L"Menu Bar"}, {L"Menüleiste – Einstellungen", L"Menu Bar – Settings"},
     {L"Allgemein", L"General"}, {L"Darstellung", L"Appearance"}, {L"Leiste", L"Bar"},
@@ -145,7 +241,7 @@ static const TrEntry kTr[] = {
     {L"Hintergrundfarbe", L"Background color"}, {L"Textfarbe", L"Text color"}, {L"Höhe", L"Height"},
     {L"Deckkraft", L"Opacity"}, {L"Skalierung (Leiste und Menüs)", L"Scaling (bar and menus)"}, {L"Schriftstärke", L"Font weight"},
     {L"Dünn", L"Light"}, {L"Normal", L"Regular"}, {L"Mittel", L"Medium"}, {L"Halbfett", L"Semibold"}, {L"Fett", L"Bold"}, {L"Effekt", L"Effect"},
-    {L"Blur-Stärke (nur „Blur einstellbar“)", L"Blur strength (only “Adjustable blur”)"},
+    {L"Blur-Stärke (nur Blur einstellbar)", L"Blur strength (adjustable blur only)"},
     {L"Links", L"Left"}, {L"Logo anzeigen", L"Show logo"}, {L"Logo", L"Logo"},
     {L"Eigenes Logo (Bilddatei)", L"Custom logo (image file)"}, {L"Rechts", L"Right"}, {L"Symbol-Stil", L"Icon style"},
     {L"Abstand zwischen den Symbolen", L"Spacing between icons"},
@@ -181,7 +277,7 @@ static const TrEntry kTr[] = {
     {L"Minimieren", L"Minimize"}, {L"Wiederherstellen", L"Restore"}, {L"Maximieren", L"Maximize"},
     {L"Immer im Vordergrund", L"Always on top"}, {L"Dateispeicherort öffnen", L"Open file location"},
     {L"Fenster schließen", L"Close window"}, {L"Sofort beenden…", L"Force quit…"}, {L"Sofort beenden", L"Force quit"},
-    {L"„%s“ sofort beenden?\nNicht gespeicherte Daten gehen verloren.", L"Force quit “%s”?\nUnsaved data will be lost."},
+    {L"%s sofort beenden?\nNicht gespeicherte Daten gehen verloren.", L"Force quit %s?\nUnsaved data will be lost."},
     {L"Benachrichtigungen", L"Notifications"}, {L"Datum und Uhrzeit…", L"Date & time…"},
     {L"Kein Akku gefunden", L"No battery found"}, {L"Voll geladen", L"Fully charged"}, {L"Wird geladen", L"Charging"},
     {L"Akkubetrieb", L"On battery"}, {L"Restlaufzeit", L"Time remaining"}, {L"Energiequelle", L"Power source"},
@@ -204,6 +300,12 @@ static const TrEntry kTr[] = {
     {L"Keine gekoppelten Geräte", L"No paired devices"}, {L"Gekoppelt", L"Paired"},
     {L"Gerät hinzufügen…", L"Add device…"}, {L"Bluetooth-Einstellungen…", L"Bluetooth settings…"},
     {L"Audiogerät", L"Audio device"},
+    {L"Symbolqualität (Tray-Menü)", L"Icon quality (tray menu)"},
+    {L"Lanczos 3 (am schärfsten)", L"Lanczos 3 (sharpest)"},
+    {L"Lanczos 2 (scharf, weniger Überschwingen)", L"Lanczos 2 (sharp, less ringing)"},
+    {L"Mitchell (weich)", L"Mitchell (smooth)"},
+    {L"Fläche (Box)", L"Area (box)"},
+    {L"Aus (Windows-Standard)", L"Off (Windows default)"},
     // App-Menüs
     {L"Datei", L"File"}, {L"Bearbeiten", L"Edit"}, {L"Ansicht", L"View"}, {L"Gehe zu", L"Go"},
     {L"Fenster", L"Window"}, {L"Hilfe", L"Help"}, {L"Zurück", L"Back"}, {L"Vorwärts", L"Forward"},
@@ -267,12 +369,26 @@ std::wstring T(const std::wstring& de) {
 #define TIMER_GAP      9  // kurz nach dem Ausblenden: maximierte Fenster nach oben ziehen
 #define TIMER_VEIL     10 // Schleier: Leiste bleibt schwarz sichtbar, bis das Fenster den Platz eingenommen hat
 #define TIMER_EDGE     11 // Fallback: Zeiger-Polling am Rand, wenn Raw Input blockiert ist (Admin-Fenster / UIPI)
+#define TIMER_OSD      12 // Umschalt-Anzeige: Anzeigedauer
+#define TIMER_OSDFADE  13 // Umschalt-Anzeige: Ausblenden
 #define TIMER_PEEK     8  // läuft nur, solange eine ausgeblendete Leiste per Maus eingeblendet ist
+#define TIMER_SLIDE    14 // Auto-hide: Leiste ein-/ausfahren
 
 static const wchar_t* kClassName = L"WhTopMenuBar";
 static const wchar_t* kSettingsClass = L"WhTopMenuBarSettings";
 static const wchar_t* kCtrlClass = L"WhTopMenuBarCtrl";
 static const wchar_t* kTrigClass = L"WhTopMenuBarEdge";
+
+// App-process menu hooks send HWND/HMENU pairs to the Explorer-side control window.
+#define WM_TMB_NATIVE_MENU (WM_APP + 0x53A)
+#define WM_TMB_STATUS (WM_APP + 0x53C)  // Status-Poller -> UI: langsame Quellen haben sich geaendert
+#define WM_TMB_RENDER (WM_APP + 0x53D)  // gebuendelte Neuzeichnen-Anforderung (siehe RequestRender)
+struct SharedNativeMenuState { volatile LONG enabled; };
+static HANDLE g_sharedNativeMenuMap = nullptr;
+static SharedNativeMenuState* g_sharedNativeMenuState = nullptr;
+static bool g_processMenuOnly = false;
+void UpdateSharedNativeMenuFlag();
+static const wchar_t* kOsdClass = L"WhTopMenuBarOsd";
 
 static const GUID kCLSID_MMDeviceEnumerator =
     {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
@@ -280,6 +396,12 @@ static const GUID kIID_IMMDeviceEnumerator =
     {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
 static const GUID kIID_IAudioEndpointVolume =
     {0x5CDF2C82, 0x841E, 0x4546, {0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A}};
+static const GUID kIID_IAudioSessionManager2 =
+    {0x77AA99A0, 0x1BD6, 0x484F, {0x8B, 0xC7, 0x2C, 0x65, 0x4C, 0x9A, 0x9B, 0x6F}};
+static const GUID kIID_IAudioSessionControl2 =
+    {0xBFB7FF88, 0x7239, 0x4FC9, {0x8F, 0xA2, 0x07, 0xC9, 0x50, 0xBE, 0x9C, 0x6D}};
+static const GUID kIID_IAudioMeterInformation =
+    {0xC02216F6, 0x8C67, 0x4B5B, {0x9D, 0x00, 0xD0, 0x08, 0xE7, 0x3E, 0x00, 0x64}};
 static const GUID kCLSID_NetworkListManager =
     {0xDCB00C01, 0x570F, 0x4A9B, {0x8D, 0x69, 0x19, 0x9F, 0xDB, 0xA5, 0x72, 0x3B}};
 static const GUID kIID_INetworkListManager =
@@ -293,7 +415,8 @@ static const GUID kFmt32bppPBGRA =
     {0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
 
 enum Action { ACT_NONE, ACT_LOGO, ACT_APP, ACT_CLOCK, ACT_BATTERY, ACT_VOLUME, ACT_WIFI, ACT_TRAY, ACT_KBD, ACT_SYSTEM,
-              ACT_SEARCH, ACT_CONTROL, ACT_BLUETOOTH, ACT_APPMENU };
+              ACT_SEARCH, ACT_CONTROL, ACT_BLUETOOTH, ACT_APPMENU,
+              ACT_MEDIA_PREV, ACT_MEDIA_PLAY, ACT_MEDIA_NEXT, ACT_OUTPUT };
 
 // Module der rechten Seite (Reihenfolge einstellbar)
 enum ModId { M_UPTIME, M_DISK, M_CPU, M_RAM, M_NET, M_KBD, M_TRAY, M_BT, M_WIFI, M_VOLUME, M_BATTERY,
@@ -304,6 +427,8 @@ static const wchar_t* kModNames[M_COUNT] = {L"Uptime", L"Speicherplatz", L"CPU",
 std::vector<int> g_order;  // links → rechts
 enum Effect { FX_NONE = 0, FX_BLUR = 1, FX_ACRYLIC = 2, FX_CUSTOM = 3 };
 enum Theme { THEME_CUSTOM = 0, THEME_LIGHT = 1, THEME_DARK = 2, THEME_SYSTEM = 3 };
+// Filter for scaling tray icons in the tray menu (TF_OFF = plain Windows scaling)
+enum TrayFilter { TF_LANCZOS3 = 0, TF_LANCZOS2 = 1, TF_MITCHELL = 2, TF_AREA = 3, TF_OFF = 4 };
 
 // ======================================================================
 // Einstellungen
@@ -329,16 +454,23 @@ struct Settings {
     int iconGap;          // Abstand zwischen den Symbolen (DIP)
     int scale;            // Skalierung von Leiste und Menüs in %
     int fontWeight;       // 0 = automatisch, 1 = dünn … 5 = fett
+    int trayFilter;       // TrayFilter: Skalierungsfilter der Tray-Symbole im Tray-Menü
     std::wstring order;   // Reihenfolge der Module, z. B. "0,1,2,..."
     bool menuOnHover;
+    bool hideNativeMenus;    // native Menüleisten der Apps entfernen, Menüs nur in der oberen Leiste
     bool autoHideMaximized;  // Leiste ausblenden, solange das aktive Fenster maximiert ist
     bool blackOnMax;         // Leiste schwarz, solange auf ihrem Monitor ein Fenster maximiert ist
     int edgePush;            // 0 = sofort beim Berühren des Rands, sonst nötiger "Druck" (Maus-Counts), 0..600
     bool showLogo, showAppName, showClock, showWeek;
     std::wstring dateFormat, timeFormat;
     bool wifi, volume, battery, batteryPercent, batteryTime;
+    bool mediaButtons, outputIcon;  // Medien-Tasten bei Wiedergabe / Kopfhörer-Symbol
+    bool outputHotkey;              // Win+Alt+Leertaste schaltet das Ausgabegerät um
+    bool touchpadHotkey;            // Shift+T+P schaltet das Touchpad um
+    bool outputOsd;                 // Anzeige (Symbol + Name) beim Umschalten
     bool keyboard, netSpeed, cpu, ram, disk, uptime;
     std::wstring diskDrive;
+    std::wstring hideExclude;  // Ausnahmen für hideNativeMenus: exe-Namen, mit ; getrennt
     std::wstring logoPath;
     int style;     // 0 = Windows 11, 1 = macOS-Stil
     int logoMode;  // 0 = Windows-Logo, 1 = Kreis, 2 = eigenes Bild
@@ -376,8 +508,11 @@ void SetDefaults(Settings& s) {
     s.iconGap = 22;
     s.scale = 88;
     s.fontWeight = 4;
+    s.trayFilter = TF_LANCZOS3;
     s.order = L"0,1,2,3,4,5,6,7,8,9,10,11,12,13,14";
     s.menuOnHover = false;
+    s.hideNativeMenus = false;
+    s.hideExclude = L"";
     s.autoHideMaximized = false;
     s.blackOnMax = true;
     s.edgePush = 150;
@@ -386,6 +521,10 @@ void SetDefaults(Settings& s) {
     s.dateFormat = g_de ? L"ddd d. MMM" : L"ddd d MMM";
     s.timeFormat = L"HH:mm";
     s.wifi = s.volume = s.battery = s.batteryPercent = true;
+    s.mediaButtons = s.outputIcon = true;
+    s.outputHotkey = true;
+    s.touchpadHotkey = true;
+    s.outputOsd = true;
     s.batteryTime = s.keyboard = s.netSpeed = s.cpu = s.ram = s.disk = s.uptime = false;
     s.diskDrive = L"C:";
     s.monitor = L"all";
@@ -421,6 +560,12 @@ static const CheckDef kChecks[] = {
     {227, L"appMenus",       L"App-Menüs (Datei, Bearbeiten …)", &Settings::appMenus},
     {228, L"autoHideMaximized", L"Automatisch ausblenden bei maximierten Fenstern", &Settings::autoHideMaximized},
     {229, L"blackOnMax",     L"Schwarz bei maximierten Fenstern", &Settings::blackOnMax},
+    {230, L"mediaButtons",   L"Medien-Tasten (bei Wiedergabe)", &Settings::mediaButtons},
+    {231, L"outputIcon",     L"Symbol für Ausgabegerät", &Settings::outputIcon},
+    {232, L"outputHotkey",   L"Tastenkürzel Win+Alt+Leertaste", &Settings::outputHotkey},
+    {233, L"outputOsd",      L"Anzeige beim Umschalten",   &Settings::outputOsd},
+    {234, L"touchpadHotkey", L"Tastenkürzel Shift+T+P (Touchpad)", &Settings::touchpadHotkey},
+    {235, L"hideNativeMenus", L"App-Menüs in obere Leiste verschieben", &Settings::hideNativeMenus},
 };
 
 struct StrDef { int id; const wchar_t* key; const wchar_t* label; std::wstring Settings::*field; };
@@ -429,6 +574,7 @@ static const StrDef kStrs[] = {
     {302, L"timeFormat", L"Zeitformat",   &Settings::timeFormat},
     {303, L"diskDrive",  L"Laufwerk",     &Settings::diskDrive},
     {304, L"logoPath",   L"Bilddatei",    &Settings::logoPath},
+    {305, L"hideExclude", L"Ausnahmen (z. B. app.exe; foo.exe)", &Settings::hideExclude},
 };
 
 const CheckDef* FindCheck(int id) {
@@ -512,6 +658,7 @@ void Normalize() {
     if (g_s.scale < 50) g_s.scale = 50;
     if (g_s.scale > 250) g_s.scale = 250;
     if (g_s.fontWeight < 0 || g_s.fontWeight > 5) g_s.fontWeight = 0;
+    if (g_s.trayFilter < 0 || g_s.trayFilter > TF_OFF) g_s.trayFilter = TF_LANCZOS3;
     {
         // Reihenfolge lesen, Ungültiges entfernen, fehlende Module an ihrer Standardstelle ergänzen
         std::vector<int> o;
@@ -577,6 +724,7 @@ void LoadSettings() {
         g_s.iconGap = Wh_GetIntValue(L"iconGap", g_s.iconGap);
         g_s.scale = Wh_GetIntValue(L"scale", g_s.scale);
         g_s.fontWeight = Wh_GetIntValue(L"fontWeight", g_s.fontWeight);
+        g_s.trayFilter = Wh_GetIntValue(L"trayFilter", g_s.trayFilter);
         g_s.edgePush = Wh_GetIntValue(L"edgePush", g_s.edgePush);
         g_s.style = Wh_GetIntValue(L"style", 0);
         g_s.logoMode = Wh_GetIntValue(L"logoMode", 0);
@@ -611,10 +759,12 @@ void SaveSettings() {
     Wh_SetIntValue(L"iconGap", g_s.iconGap);
     Wh_SetIntValue(L"scale", g_s.scale);
     Wh_SetIntValue(L"fontWeight", g_s.fontWeight);
+    Wh_SetIntValue(L"trayFilter", g_s.trayFilter);
     Wh_SetIntValue(L"edgePush", g_s.edgePush);
     Wh_SetIntValue(L"style", g_s.style);
     Wh_SetIntValue(L"logoMode", g_s.logoMode);
     Wh_SetIntValue(L"saved", 1);
+    UpdateSharedNativeMenuFlag();
 }
 
 std::wstring DriveName() {
@@ -639,8 +789,15 @@ struct Status {
     bool hasAudio = false;
     float volume = 0.f;
     bool muted = false;
+    int devKind = 0;              // Ausgabegerät: 0 = keins, 1 = Kopfhörer/Headset, 2 = Lautsprecher/Sonstiges, 3 = Monitor/HDMI, 4 = Line-Out, 5 = Digital/S-PDIF, 6 = Netzwerk/Remote, 7 = Hörer
+    bool playing = false;         // es wird gerade Audio wiedergegeben
+    ULONGLONG lastSound = 0;      // letzter Zeitpunkt mit hörbarem Signal
+    ULONGLONG lastPlay = 0;       // letzter Zeitpunkt mit Wiedergabe
+    ULONGLONG holdUntil = 0;      // nach einem Klick: Zustand kurz festhalten
     int cpu = 0;
     int ram = 0;
+    ULONGLONG ramTotal = 0;
+    ULONGLONG ramAvailable = 0;
     double down = 0, up = 0;
     std::wstring kbd;
     bool diskValid = false;
@@ -667,7 +824,14 @@ void PopupRefresh();
 void ShowSettings();
 HANDLE g_wlan = nullptr;
 IMMDeviceEnumerator* g_audioEnum = nullptr;
-INetworkListManager* g_nlm = nullptr;
+IMMDevice* g_audioDevice = nullptr;                 // gecachter Standard-Ausgang
+IAudioEndpointVolume* g_audioEndpoint = nullptr;    // gecachtes Lautstärke-Interface
+std::wstring g_audioDeviceId;
+static std::wstring g_hpDevId;   // Standardgeraet, fuer das g_hpResult gilt
+static int g_hpResult = 0;
+ULONGLONG g_nextAudioDeviceCheck = 0;
+ULONGLONG g_nextMediaCheck = 0;
+static void InvalidateAudioDeviceListCache();
 
 std::wstring g_appName;
 // App-Menüs neben dem App-Namen (Datei, Bearbeiten, …)
@@ -686,6 +850,77 @@ struct BlurCache {
     int blurW = 0, blurH = 0, blurR = -1;
 };
 
+// Reusable 32-bit off-screen DIB, retained for the lifetime of a bar window.
+struct BarDibBuffer {
+    HDC dc = nullptr;
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ originalBitmap = nullptr;
+    DWORD* pixels = nullptr;
+    int width = 0;
+    int height = 0;
+
+    void Reset() {
+        if (dc && bitmap) GdiFlush();
+        if (dc && originalBitmap) {
+            HGDIOBJ selected = SelectObject(dc, originalBitmap);
+            if (!selected || selected == HGDI_ERROR) {
+                // Deleting the DC first deselects its bitmap if restoration failed.
+                DeleteDC(dc);
+                dc = nullptr;
+            }
+        }
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+        dc = nullptr;
+        bitmap = nullptr;
+        originalBitmap = nullptr;
+        pixels = nullptr;
+        width = 0;
+        height = 0;
+    }
+
+    bool Ensure(HDC reference, int wantedWidth, int wantedHeight) {
+        if (dc && bitmap && pixels && width == wantedWidth && height == wantedHeight)
+            return true;
+        Reset();
+        if (!reference || wantedWidth <= 0 || wantedHeight <= 0) return false;
+
+        HDC newDc = CreateCompatibleDC(reference);
+        if (!newDc) return false;
+
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = wantedWidth;
+        bi.bmiHeader.biHeight = -wantedHeight;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP newBitmap = CreateDIBSection(reference, &bi, DIB_RGB_COLORS,
+                                             &bits, nullptr, 0);
+        if (!newBitmap || !bits) {
+            if (newBitmap) DeleteObject(newBitmap);
+            DeleteDC(newDc);
+            return false;
+        }
+
+        HGDIOBJ oldBitmap = SelectObject(newDc, newBitmap);
+        if (!oldBitmap || oldBitmap == HGDI_ERROR) {
+            DeleteObject(newBitmap);
+            DeleteDC(newDc);
+            return false;
+        }
+
+        dc = newDc;
+        bitmap = newBitmap;
+        originalBitmap = oldBitmap;
+        pixels = static_cast<DWORD*>(bits);
+        width = wantedWidth;
+        height = wantedHeight;
+        return true;
+    }
+};
+
 // eine Leiste pro Monitor
 struct BarWin {
     HWND hwnd = nullptr;
@@ -694,7 +929,9 @@ struct BarWin {
     RECT startRect{};
     int statusLeft = 0;
     BlurCache blur;
-    // Auto-Ausblenden: true = Leiste ist abgemeldet und versteckt (siehe SetBarHidden)
+    BarDibBuffer renderBlack;
+    BarDibBuffer renderWhite;
+    // Auto-hide: true = AppBar is detached; during peek the bar is temporarily shown as an overlay
     bool hidden = false;
     bool veil = false;            // abgemeldet, aber noch schwarz sichtbar, bis das Fenster oben angekommen ist
     ULONGLONG veilStart = 0;
@@ -704,6 +941,12 @@ struct BarWin {
     ULONGLONG peekOutside = 0;    // seit wann der Mauszeiger die eingeblendete Leiste verlassen hat
     HWND curtain = nullptr;       // schwarzer Vorhang direkt hinter dem maximierten Fenster (nur während Übergängen)
     ULONGLONG curtainUntil = 0;
+    int slideOff = 0;              // px, <= 0: 0 = sichtbar, -Höhe = vollständig oberhalb des Monitors
+    int slideFrom = 0, slideTo = 0;
+    int slideDur = 0;
+    ULONGLONG slideStart = 0;
+    bool sliding = false;
+    bool slideHideAtEnd = false;
 };
 std::vector<BarWin*> g_bars;
 BarWin* g_cur = nullptr;    // gerade gezeichnete Leiste
@@ -754,14 +997,26 @@ int MonitorHeightOf(HWND h) {
 }
 
 ULONGLONG g_lastIdle = 0, g_lastKernel = 0, g_lastUser = 0;
-ULONG64 g_lastIn = 0, g_lastOut = 0;
-ULONGLONG g_lastNetTick = 0;
+struct NetIfCounterSnapshot {
+    DWORD inOctets = 0;
+    DWORD outOctets = 0;
+};
+struct BtDeviceStatus {
+    std::wstring name;
+    ULONGLONG address = 0;
+    bool connected = false;
+    ULONG cod = 0;
+    bool operator==(const BtDeviceStatus& o) const {
+        return name == o.name && address == o.address && connected == o.connected && cod == o.cod;
+    }
+};
 int g_tickCount = 0;
 
 // ======================================================================
 // Helpers
 // ======================================================================
-std::wstring GetAppName(HWND w) {
+static std::wstring GetAppNameSlow(HWND w) {
+    PERF();
     DWORD pid = 0;
     GetWindowThreadProcessId(w, &pid);
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -800,6 +1055,19 @@ std::wstring GetAppName(HWND w) {
             name.resize(name.size() - 4);
     }
     return name;
+}
+
+std::wstring ProcessPathOf(HWND w);
+// Cached per exe path: GetFileVersionInfoW on big executables is slow disk I/O.
+std::wstring GetAppName(HWND w) {
+    static std::unordered_map<std::wstring, std::wstring> s_cache;
+    std::wstring p = ProcessPathOf(w);
+    if (p.empty()) return GetAppNameSlow(w);
+    auto it = s_cache.find(p);
+    if (it != s_cache.end()) return it->second;
+    std::wstring n = GetAppNameSlow(w);
+    if (!n.empty()) s_cache[p] = n;
+    return n;
 }
 
 void PressCombo(std::initializer_list<WORD> keys) {
@@ -1155,15 +1423,77 @@ void EnsureBlur(BlurCache& c, int monH, int w, int h, int r) {
 // ======================================================================
 // Audio
 // ======================================================================
+static void ReleaseCachedAudioEndpoint() {
+    if (g_audioEndpoint) { g_audioEndpoint->Release(); g_audioEndpoint = nullptr; }
+    if (g_audioDevice) { g_audioDevice->Release(); g_audioDevice = nullptr; }
+    g_audioDeviceId.clear();
+    InvalidateAudioDeviceListCache();
+    g_hpDevId.clear();
+    g_hpResult = 0;
+    g_nextMediaCheck = 0;
+}
+
+// Standard-Ausgang nur einmal pro Sekunde kontrollieren. Das Lautstaerke-Interface
+// bleibt zwischen den Abfragen erhalten und wird bei einem Geraetewechsel ersetzt.
+static bool RefreshAudioEndpointCache(bool force = false, bool needVolume = true) {
+    const ULONGLONG now = GetTickCount64();
+    if (!force && now < g_nextAudioDeviceCheck)
+        return g_audioDevice != nullptr && g_audioEndpoint != nullptr;
+    g_nextAudioDeviceCheck = now + 1000;
+
+    if (!g_audioEnum) {
+        ReleaseCachedAudioEndpoint();
+        return false;
+    }
+
+    IMMDevice* current = nullptr;
+    if (FAILED(g_audioEnum->GetDefaultAudioEndpoint(eRender, eConsole, &current)) || !current) {
+        ReleaseCachedAudioEndpoint();
+        g_st.hasAudio = false;
+        g_st.playing = false;
+        g_st.devKind = 0;
+        InvalidateAudioDeviceListCache();
+        return false;
+    }
+
+    std::wstring currentId;
+    LPWSTR id = nullptr;
+    if (SUCCEEDED(current->GetId(&id)) && id) {
+        currentId = id;
+        CoTaskMemFree(id);
+    }
+
+    const bool sameDevice = g_audioDevice && !currentId.empty() && currentId == g_audioDeviceId;
+    if (sameDevice) {
+        current->Release();
+        if (!needVolume && g_audioEndpoint) {
+            g_audioEndpoint->Release();
+            g_audioEndpoint = nullptr;
+        } else if (needVolume && !g_audioEndpoint) {
+            g_audioDevice->Activate(kIID_IAudioEndpointVolume, CLSCTX_ALL, nullptr, (void**)&g_audioEndpoint);
+        }
+        return !needVolume || g_audioEndpoint != nullptr;
+    }
+
+    if (g_audioEndpoint) { g_audioEndpoint->Release(); g_audioEndpoint = nullptr; }
+    if (g_audioDevice) { g_audioDevice->Release(); g_audioDevice = nullptr; }
+    g_audioDevice = current;  // uebernimmt die Referenz von GetDefaultAudioEndpoint
+    g_audioDeviceId = std::move(currentId);
+    InvalidateAudioDeviceListCache();
+    g_hpDevId.clear();
+    g_hpResult = 0;
+    g_nextMediaCheck = 0;
+    g_st.lastSound = 0;
+
+    if (needVolume && g_audioDevice)
+        g_audioDevice->Activate(kIID_IAudioEndpointVolume, CLSCTX_ALL, nullptr, (void**)&g_audioEndpoint);
+    return !needVolume || g_audioEndpoint != nullptr;
+}
+
 IAudioEndpointVolume* GetEndpointVolume() {
-    if (!g_audioEnum) return nullptr;
-    IMMDevice* dev = nullptr;
-    if (FAILED(g_audioEnum->GetDefaultAudioEndpoint(eRender, eConsole, &dev)) || !dev)
-        return nullptr;
-    IAudioEndpointVolume* ep = nullptr;
-    dev->Activate(kIID_IAudioEndpointVolume, CLSCTX_ALL, nullptr, (void**)&ep);
-    dev->Release();
-    return ep;
+    if (!RefreshAudioEndpointCache(true, true) || !g_audioEndpoint) return nullptr;
+    g_audioEndpoint->AddRef();
+    return g_audioEndpoint;
 }
 
 void ChangeVolume(float delta) {
@@ -1188,6 +1518,158 @@ void ToggleMute() {
     ep->Release();
 }
 
+// ---------- Wiedergabe-Erkennung + Kopfhörer-Erkennung ----------
+// PKEY_AudioEndpoint_FormFactor {1da5d803-d492-4edd-8c23-e0c0ffee7f0e}, 0
+static const PROPERTYKEY kPKEY_FormFactor =
+    {{0x1da5d803, 0xd492, 0x4edd, {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}}, 0};
+static const PROPERTYKEY kPKEY_DevFriendlyName =
+    {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+
+// Windhawks Header deklarieren IAudioMeterInformation nur vorwärts → minimale eigene Definition
+// (gleiche vtable-Reihenfolge wie das Original)
+struct MeterInfo : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetPeakValue(float* pfPeak) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetMeteringChannelCount(UINT* pnChannelCount) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetChannelsPeakValues(UINT32 u32ChannelCount, float* afPeakValues) = 0;
+    virtual HRESULT STDMETHODCALLTYPE QueryHardwareSupport(DWORD* pdwHardwareSupportMask) = 0;
+};
+
+// Gerätetyp: 1 = Kopfhörer/Headset (FormFactor 3/5), 2 = Lautsprecher/Sonstiges, 3 = Monitor/HDMI (9),
+// 4 = Line-Out (2), 5 = Digital/S-PDIF (7/8), 6 = Netzwerk/Remote (0), 7 = Hörer (6).
+// Zusätzlich Namensprüfung (Bluetooth-Kopfhörer melden oft "Speakers", Line/Digital/HDMI oft nur "Speakers").
+static int DeviceKind(IMMDevice* dev) {
+    int kind = 2;
+    bool hp = false;
+    std::wstring n;
+    IPropertyStore* ps = nullptr;
+    if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &ps)) && ps) {
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (SUCCEEDED(ps->GetValue(kPKEY_FormFactor, &pv)) && pv.vt == VT_UI4) {
+            switch (pv.ulVal) {
+            case 3: case 5: hp = true; break;
+            case 9: kind = 3; break;
+            case 2: kind = 4; break;
+            case 7: case 8: kind = 5; break;
+            case 0: kind = 6; break;
+            case 6: kind = 7; break;
+            default: break;
+            }
+        }
+        PropVariantClear(&pv);
+        PropVariantInit(&pv);
+        if (SUCCEEDED(ps->GetValue(kPKEY_DevFriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) {
+            n = pv.pwszVal;
+            if (!n.empty()) CharLowerBuffW(&n[0], (DWORD)n.size());
+        }
+        PropVariantClear(&pv);
+        ps->Release();
+    }
+    auto has = [&](std::initializer_list<const wchar_t*> keys) {
+        for (const wchar_t* k : keys)
+            if (n.find(k) != std::wstring::npos) return true;
+        return false;
+    };
+    if (!hp && has({L"headphone", L"kopfh", L"headset", L"airpods", L"earbuds", L"earphone"})) hp = true;
+    if (hp) return 1;
+    if (kind == 2) {  // Lautsprecher/unbekannt: Name verrät oft mehr
+        if (has({L"hdmi", L"displayport", L"display audio", L"high definition audio device (nvidia", L"nvidia high definition",
+                 L"amd high definition", L"intel(r) display"}))
+            kind = 3;
+        else if (has({L"spdif", L"s/pdif", L"s-pdif", L"optical", L"toslink", L"digital output", L"digitalausgang",
+                      L"digital audio"}))
+            kind = 5;
+        else if (has({L"line out", L"line-out", L"lineout", L"line (", L"leitungsausgang", L"line-ausgang"}))
+            kind = 4;
+    }
+    return kind;
+}
+
+// Segoe-Symbol für einen Gerätetyp (Windows-11-Stil)
+static wchar_t DevGlyph(int kind) {
+    switch (kind) {
+    case 1: return 0xE7F6;  // Headphone
+    case 3: return 0xE7F4;  // TVMonitor
+    case 4: return 0xE8D6;  // Audio (Line)
+    case 5: return 0xE8D6;  // Audio (Digital)
+    case 6: return 0xEC15;  // Cast
+    case 7: return 0xE717;  // Phone
+    default: return 0xE7F5; // Speakers
+    }
+}
+
+// Gibt es eine aktive (nicht systemeigene) Audio-Sitzung auf dem Standard-Ausgabegerät?
+static bool HasActiveAudioSession(IMMDevice* dev) {
+    bool active = false;
+    IAudioSessionManager2* mgr = nullptr;
+    if (SUCCEEDED(dev->Activate(kIID_IAudioSessionManager2, CLSCTX_ALL, nullptr, (void**)&mgr)) && mgr) {
+        IAudioSessionEnumerator* en = nullptr;
+        if (SUCCEEDED(mgr->GetSessionEnumerator(&en)) && en) {
+            int n = 0;
+            en->GetCount(&n);
+            for (int i = 0; i < n && !active; i++) {
+                IAudioSessionControl* c = nullptr;
+                if (FAILED(en->GetSession(i, &c)) || !c) continue;
+                bool sys = false;
+                IAudioSessionControl2* c2 = nullptr;
+                if (SUCCEEDED(c->QueryInterface(kIID_IAudioSessionControl2, (void**)&c2)) && c2) {
+                    sys = c2->IsSystemSoundsSession() == S_OK;
+                    c2->Release();
+                }
+                AudioSessionState stt = AudioSessionStateInactive;
+                if (!sys && SUCCEEDED(c->GetState(&stt)) && stt == AudioSessionStateActive) active = true;
+                c->Release();
+            }
+            en->Release();
+        }
+        mgr->Release();
+    }
+    return active;
+}
+
+void UpdateMediaState(IMMDevice* dev) {
+    const ULONGLONG now = GetTickCount64();
+    if (!dev) {
+        g_st.devKind = 0;
+        g_st.playing = false;
+        return;
+    }
+
+    // Geraetetyp nur dann neu ermitteln, wenn der gecachte Standardausgang wechselte.
+    if (g_s.outputIcon) {
+        if (g_hpDevId != g_audioDeviceId || g_hpResult == 0) {
+            g_hpResult = DeviceKind(dev);
+            g_hpDevId = g_audioDeviceId;
+        }
+        g_st.devKind = g_hpResult;
+    } else {
+        g_st.devKind = 0;
+    }
+
+    if (!g_s.mediaButtons) {
+        g_st.playing = false;
+        return;
+    }
+
+    // Session-Enumeration und Peak-Meter sind deutlich teurer als das Lesen der Lautstaerke.
+    // Einmal pro Sekunde reicht fuer die Play/Pause-Anzeige; die 4-s-Stille-Haltezeit bleibt erhalten.
+    if (now < g_nextMediaCheck) return;
+    g_nextMediaCheck = now + 1000;
+
+    if (now >= g_st.holdUntil) {
+        const bool active = HasActiveAudioSession(dev);
+        float peak = 0.f;
+        MeterInfo* mi = nullptr;
+        if (active && SUCCEEDED(dev->Activate(kIID_IAudioMeterInformation, CLSCTX_ALL, nullptr, (void**)&mi)) && mi) {
+            mi->GetPeakValue(&peak);
+            mi->Release();
+        }
+        if (active && peak > 0.0005f) g_st.lastSound = now;
+        g_st.playing = active && g_st.lastSound != 0 && now - g_st.lastSound < 4000;
+    }
+    if (g_st.playing) g_st.lastPlay = now;
+}
+
 // ======================================================================
 // Status
 // ======================================================================
@@ -1197,7 +1679,7 @@ static ULONGLONG FtToU(const FILETIME& f) {
 
 // Akku-Farbe: laden = grün, unter 20 % = rot, Energiesparmodus = orange, sonst `normal`
 // Energiesparmodus-Status per Power-Benachrichtigung (SystemStatusFlag allein ist unter Windows 11
-// nicht zuverlässig: „Energiesparmodus“ am Netzteil wird dort oft nicht gemeldet).
+// nicht zuverlässig: "Energiesparmodus" am Netzteil wird dort oft nicht gemeldet).
 static bool g_saverNotif[2] = {false, false};  // [0] GUID_POWER_SAVING_STATUS, [1] GUID_ENERGY_SAVER_STATUS
 static HPOWERNOTIFY g_psn[2] = {nullptr, nullptr};
 static const GUID kGuidPowerSaving =
@@ -1213,7 +1695,449 @@ static COLORREF BatteryColor(COLORREF normal) {
     return normal;
 }
 
+// ======================================================================
+// Status-Poller: langsame bzw. blockierende Quellen (WLAN, Bluetooth, Laufwerk, Netzwerk)
+// laufen in einem eigenen Thread. Der UI-Thread liest nur noch den letzten
+// Stand und zeichnet, wenn sich etwas Sichtbares geaendert hat.
+// ======================================================================
+struct DriveStatus {
+    std::wstring root;
+    std::wstring name;
+    ULONGLONG freeBytes = 0;
+    ULONGLONG totalBytes = 0;
+    bool operator==(const DriveStatus& o) const {
+        return root == o.root && name == o.name && freeBytes == o.freeBytes && totalBytes == o.totalBytes;
+    }
+};
+
+struct SlowStatus {
+    bool wifi = false;
+    int signal = 0;
+    bool online = false;
+    bool btRadio = false;
+    int btConnected = 0;
+    std::vector<BtDeviceStatus> btDevices;
+    bool diskValid = false;
+    ULONGLONG diskFree = 0;
+    double down = 0.0;
+    double up = 0.0;
+    std::vector<DriveStatus> drives;
+    bool operator==(const SlowStatus& o) const {
+        return wifi == o.wifi && signal == o.signal && online == o.online && btRadio == o.btRadio &&
+               btConnected == o.btConnected && btDevices == o.btDevices &&
+               diskValid == o.diskValid && diskFree == o.diskFree &&
+               std::fabs(down - o.down) < 1.0 && std::fabs(up - o.up) < 1.0 && drives == o.drives;
+    }
+};
+
+// Welche Quellen gerade gebraucht werden (vom UI-Thread veroeffentlicht)
+struct PollDemand {
+    bool wifi = false, wifiLive = false;
+    bool bt = false, btLive = false;
+    bool disk = false;
+    bool netSpeed = false;
+    bool systemDrives = false;
+    std::wstring drive;
+    bool operator==(const PollDemand& o) const {
+        return wifi == o.wifi && wifiLive == o.wifiLive && bt == o.bt && btLive == o.btLive &&
+               disk == o.disk && netSpeed == o.netSpeed && systemDrives == o.systemDrives && drive == o.drive;
+    }
+};
+
+// Wird ausschliesslich im UI-Thread aktualisiert und vom System-Popup gelesen.
+static std::vector<DriveStatus> g_systemDrives;
+static std::vector<BtDeviceStatus> g_btDevices;
+
+static SRWLOCK g_pollLock = SRWLOCK_INIT;
+struct PollLockGuard {
+    PollLockGuard() { AcquireSRWLockExclusive(&g_pollLock); }
+    ~PollLockGuard() { ReleaseSRWLockExclusive(&g_pollLock); }
+};
+static PollDemand g_pollDemand;
+static SlowStatus g_pollResult;
+static HANDLE g_pollWake = nullptr;    // Auto-Reset: Bedarf geaendert / sofort neu abfragen
+static HANDLE g_pollStop = nullptr;    // Manual-Reset: Thread beenden
+static HANDLE g_pollThread = nullptr;
+static HWND g_pollTarget = nullptr;
+static volatile LONG g_pollKick = 0;    // 1 = alle Quellen sofort neu abfragen
+static volatile LONG g_pollPosted = 0;  // 1 = WM_TMB_STATUS ist schon unterwegs
+
+static void PollWifiOnce(HANDLE& wlan, INetworkListManager*& nlm, SlowStatus& st) {
+    st.wifi = false;
+    st.signal = 0;
+    if (!wlan) {
+        DWORD ver = 0;
+        if (WlanOpenHandle(2, nullptr, &ver, &wlan) != ERROR_SUCCESS) wlan = nullptr;
+    }
+    if (wlan) {
+        PWLAN_INTERFACE_INFO_LIST list = nullptr;
+        if (WlanEnumInterfaces(wlan, nullptr, &list) == ERROR_SUCCESS && list) {
+            for (DWORD i = 0; i < list->dwNumberOfItems; i++) {
+                auto& itf = list->InterfaceInfo[i];
+                if (itf.isState != wlan_interface_state_connected) continue;
+                DWORD sz = 0;
+                PWLAN_CONNECTION_ATTRIBUTES conn = nullptr;
+                if (WlanQueryInterface(wlan, &itf.InterfaceGuid, wlan_intf_opcode_current_connection,
+                                       nullptr, &sz, (PVOID*)&conn, nullptr) == ERROR_SUCCESS && conn) {
+                    st.wifi = true;
+                    st.signal = (int)conn->wlanAssociationAttributes.wlanSignalQuality;
+                    WlanFreeMemory(conn);
+                    break;
+                }
+            }
+            WlanFreeMemory(list);
+        }
+    }
+    st.online = false;
+    if (!nlm)
+        CoCreateInstance(kCLSID_NetworkListManager, nullptr, CLSCTX_ALL, kIID_INetworkListManager,
+                         (void**)&nlm);
+    if (nlm) {
+        NLM_CONNECTIVITY c = NLM_CONNECTIVITY_DISCONNECTED;
+        if (SUCCEEDED(nlm->GetConnectivity(&c))) {
+            st.online = (c & (NLM_CONNECTIVITY_IPV4_INTERNET | NLM_CONNECTIVITY_IPV6_INTERNET |
+                              NLM_CONNECTIVITY_IPV4_LOCALNETWORK | NLM_CONNECTIVITY_IPV6_LOCALNETWORK)) != 0;
+        }
+    }
+}
+
+static void PollBluetoothOnce(SlowStatus& st, bool detailed) {
+    PERF();
+    BLUETOOTH_FIND_RADIO_PARAMS rp{sizeof(rp)};
+    HANDLE radio = nullptr;
+    HBLUETOOTH_RADIO_FIND rf = BluetoothFindFirstRadio(&rp, &radio);
+    st.btRadio = rf != nullptr;
+    if (radio) CloseHandle(radio);
+    if (rf) BluetoothFindRadioClose(rf);
+
+    st.btConnected = 0;
+    if (!st.btRadio) {
+        if (detailed) st.btDevices.clear();
+        return;
+    }
+
+    BLUETOOTH_DEVICE_SEARCH_PARAMS sp{sizeof(sp)};
+    sp.fReturnConnected = TRUE;
+    sp.fReturnAuthenticated = detailed ? TRUE : FALSE;
+    sp.fReturnRemembered = detailed ? TRUE : FALSE;
+    sp.fReturnUnknown = FALSE;
+    sp.fIssueInquiry = FALSE;
+
+    BLUETOOTH_DEVICE_INFO di{sizeof(di)};
+    HBLUETOOTH_DEVICE_FIND df = BluetoothFindFirstDevice(&sp, &di);
+    if (!df) {
+        if (detailed) st.btDevices.clear();
+        return;
+    }
+
+    if (detailed) {
+        std::vector<BtDeviceStatus> devices;
+        do {
+            if (di.fConnected || di.fRemembered || di.fAuthenticated) {
+                BtDeviceStatus item;
+                item.name = di.szName[0] ? di.szName : L"Unbekanntes Gerät";
+                item.address = di.Address.ullLong;
+                item.connected = di.fConnected != FALSE;
+                item.cod = di.ulClassofDevice;
+                auto existing = std::find_if(devices.begin(), devices.end(),
+                    [&](const BtDeviceStatus& d) {
+                        return item.address ? d.address == item.address
+                                            : (!d.address && d.name == item.name);
+                    });
+                if (existing != devices.end()) {
+                    existing->connected = existing->connected || item.connected;
+                    if (!existing->cod) existing->cod = item.cod;
+                } else {
+                    devices.push_back(std::move(item));
+                }
+            }
+            di.dwSize = sizeof(di);
+        } while (BluetoothFindNextDevice(df, &di));
+        BluetoothFindDeviceClose(df);
+        std::sort(devices.begin(), devices.end(), [](const BtDeviceStatus& a, const BtDeviceStatus& b) {
+            if (a.connected != b.connected) return a.connected;
+            if (a.name != b.name) return a.name < b.name;
+            return a.address < b.address;
+        });
+        st.btConnected = static_cast<int>(std::count_if(devices.begin(), devices.end(),
+            [](const BtDeviceStatus& d) { return d.connected; }));
+        st.btDevices.swap(devices);
+    } else {
+        do {
+            if (di.fConnected) st.btConnected++;
+            di.dwSize = sizeof(di);
+        } while (BluetoothFindNextDevice(df, &di));
+        BluetoothFindDeviceClose(df);
+    }
+}
+
+static void PollDiskOnce(const std::wstring& drive, SlowStatus& st) {
+    ULARGE_INTEGER freeAvail{}, total{};
+    std::wstring root = drive + L"\\";
+    st.diskValid = GetDiskFreeSpaceExW(root.c_str(), &freeAvail, &total, nullptr) != 0;
+    st.diskFree = freeAvail.QuadPart;
+}
+
+// Netzwerkzaehler werden im Worker abgefragt. Puffer und Hash-Tabellen bleiben
+// zwischen den Messungen erhalten, statt alle 500 ms neu alloziert zu werden.
+static bool PollNetworkOnce(std::vector<ULONG>& storage,
+                            std::unordered_map<DWORD, NetIfCounterSnapshot>& previous,
+                            std::unordered_map<DWORD, NetIfCounterSnapshot>& current,
+                            ULONGLONG& lastTick,
+                            SlowStatus& st) {
+    PERF();
+    ULONG requiredBytes = 0;
+    DWORD result = GetIfTable(nullptr, &requiredBytes, FALSE);
+    if (result != ERROR_INSUFFICIENT_BUFFER || requiredBytes < offsetof(MIB_IFTABLE, table))
+        return false;
+
+    size_t requiredWords = (requiredBytes + sizeof(ULONG) - 1) / sizeof(ULONG);
+    if (storage.size() < requiredWords) storage.resize(requiredWords);
+
+    PMIB_IFTABLE table = nullptr;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        ULONG availableBytes = static_cast<ULONG>(storage.size() * sizeof(ULONG));
+        table = reinterpret_cast<PMIB_IFTABLE>(storage.data());
+        result = GetIfTable(table, &availableBytes, FALSE);
+        if (result == NO_ERROR) break;
+        table = nullptr;
+        if (result != ERROR_INSUFFICIENT_BUFFER || availableBytes <= storage.size() * sizeof(ULONG))
+            return false;
+        storage.resize((availableBytes + sizeof(ULONG) - 1) / sizeof(ULONG));
+    }
+    if (result != NO_ERROR || !table) return false;
+
+    current.clear();
+    current.reserve(table->dwNumEntries);
+    ULONGLONG inDelta = 0, outDelta = 0;
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        const MIB_IFROW& row = table->table[i];
+        if (row.dwType == MIB_IF_TYPE_LOOPBACK ||
+            row.dwAdminStatus != MIB_IF_ADMIN_STATUS_UP ||
+            row.dwOperStatus != MIB_IF_OPER_STATUS_OPERATIONAL)
+            continue;
+
+        const NetIfCounterSnapshot snapshot{row.dwInOctets, row.dwOutOctets};
+        auto it = previous.find(row.dwIndex);
+        if (it != previous.end()) {
+            // DWORD-Subtraktion bildet den Zaehler-Wrap modulo 2^32 ab.
+            inDelta += static_cast<DWORD>(snapshot.inOctets - it->second.inOctets);
+            outDelta += static_cast<DWORD>(snapshot.outOctets - it->second.outOctets);
+        }
+        current.emplace(row.dwIndex, snapshot);
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    if (lastTick && now > lastTick) {
+        const double seconds = (now - lastTick) / 1000.0;
+        st.down = static_cast<double>(inDelta) / seconds;
+        st.up = static_cast<double>(outDelta) / seconds;
+    } else {
+        st.down = 0.0;
+        st.up = 0.0;
+    }
+    previous.swap(current);
+    current.clear();  // behaelt die Kapazitaet fuer den naechsten Durchlauf
+    lastTick = now;
+    return true;
+}
+
+static void PollSystemDrivesOnce(SlowStatus& st) {
+    PERF();
+    DWORD oldMode = 0;
+    const BOOL changedErrorMode = SetThreadErrorMode(SEM_FAILCRITICALERRORS, &oldMode);
+
+    std::vector<DriveStatus> result;
+    const DWORD required = GetLogicalDriveStringsW(0, nullptr);
+    std::vector<wchar_t> drives(required ? required + 1 : 2, L'\0');
+    if (required && GetLogicalDriveStringsW(static_cast<DWORD>(drives.size()), drives.data())) {
+        for (const wchar_t* d = drives.data(); *d; d += wcslen(d) + 1) {
+            const UINT type = GetDriveTypeW(d);
+            if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) continue;
+
+            ULARGE_INTEGER freeAvail{}, total{};
+            if (!GetDiskFreeSpaceExW(d, &freeAvail, &total, nullptr) || !total.QuadPart) continue;
+
+            wchar_t label[MAX_PATH] = L"";
+            GetVolumeInformationW(d, label, ARRAYSIZE(label), nullptr, nullptr, nullptr, nullptr, 0);
+            DriveStatus item;
+            item.root = d;
+            item.name = item.root.substr(0, 2);
+            if (label[0]) item.name += std::wstring(L"  ") + label;
+            item.freeBytes = freeAvail.QuadPart;
+            item.totalBytes = total.QuadPart;
+            result.push_back(std::move(item));
+        }
+    }
+    st.drives.swap(result);  // auch entfernte Datentraeger aus dem Cache entfernen
+    if (changedErrorMode) SetThreadErrorMode(oldMode, nullptr);
+}
+
+static DWORD WINAPI StatusPollThread(LPVOID) {
+    const HRESULT comInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    HANDLE wlan = nullptr;
+    INetworkListManager* nlm = nullptr;
+    SlowStatus cur;
+    ULONGLONG nextWifi = 0, nextBt = 0, nextDisk = 0, nextNet = 0, nextDrives = 0;
+    ULONGLONG lastNetTick = 0;
+    std::vector<ULONG> netTableStorage;
+    std::unordered_map<DWORD, NetIfCounterSnapshot> previousNetCounters, currentNetCounters;
+    std::wstring lastDrive;
+    HANDLE hs[2] = {g_pollStop, g_pollWake};
+    for (;;) {
+        PollDemand d;
+        {
+            PollLockGuard lk;
+            d = g_pollDemand;
+        }
+        bool force = InterlockedExchange(&g_pollKick, 0) != 0;
+        if (force) nextWifi = nextBt = nextDisk = nextNet = nextDrives = 0;
+        if (d.drive != lastDrive) {
+            lastDrive = d.drive;
+            nextDisk = 0;
+        }
+        ULONGLONG now = GetTickCount64();
+        ULONGLONG wake = (ULONGLONG)-1;
+        auto due = [&](bool want, ULONGLONG& next, ULONGLONG period) -> bool {
+            if (!want) { next = 0; return false; }  // nicht gebraucht: beim naechsten Bedarf sofort abfragen
+            bool run = now >= next;
+            if (run) next = now + period;
+            if (next < wake) wake = next;
+            return run;
+        };
+        SlowStatus n = cur;
+        if (due(d.wifi, nextWifi, d.wifiLive ? 1000 : 2000)) PollWifiOnce(wlan, nlm, n);
+        if (due(d.bt, nextBt, d.btLive ? 1000 : 10000)) PollBluetoothOnce(n, d.btLive);
+        if (due(d.disk, nextDisk, 10000)) PollDiskOnce(d.drive, n);
+        if (due(d.netSpeed, nextNet, 1000)) {
+            if (!PollNetworkOnce(netTableStorage, previousNetCounters, currentNetCounters, lastNetTick, n)) {
+                n.down = n.up = 0.0;
+                previousNetCounters.clear();
+                currentNetCounters.clear();
+                lastNetTick = 0;
+            }
+        } else if (!d.netSpeed) {
+            previousNetCounters.clear();
+            currentNetCounters.clear();
+            lastNetTick = 0;
+            n.down = n.up = 0.0;
+        }
+        if (due(d.systemDrives, nextDrives, 10000)) PollSystemDrivesOnce(n);
+
+        if (force || !(n == cur)) {
+            cur = n;
+            {
+                PollLockGuard lk;
+                g_pollResult = n;
+            }
+            // hoechstens eine Meldung gleichzeitig unterwegs
+            if (g_pollTarget && InterlockedExchange(&g_pollPosted, 1) == 0 &&
+                !PostMessageW(g_pollTarget, WM_TMB_STATUS, 0, 0))
+                InterlockedExchange(&g_pollPosted, 0);
+        }
+
+        DWORD timeout = INFINITE;  // nichts gebraucht: schlafen, bis sich der Bedarf aendert
+        if (wake != (ULONGLONG)-1) {
+            ULONGLONG t = GetTickCount64();
+            ULONGLONG ms = wake > t ? wake - t : 0;
+            if (ms < 50) ms = 50;
+            timeout = (DWORD)ms;
+        }
+        if (WaitForMultipleObjects(2, hs, FALSE, timeout) == WAIT_OBJECT_0) break;
+    }
+    if (wlan) WlanCloseHandle(wlan, nullptr);
+    if (nlm) nlm->Release();
+    if (SUCCEEDED(comInit)) CoUninitialize();
+    return 0;
+}
+
+// UI-Thread: aktuellen Bedarf veroeffentlichen (idle = nichts abfragen, z. B. bei Vollbild)
+void PublishPollDemand(bool idle = false) {
+    PollDemand d;
+    if (!idle) {
+        bool ctl = MenuOpen(ACT_CONTROL);
+        d.wifi = g_s.wifi || MenuOpen(ACT_WIFI) || ctl;
+        d.wifiLive = MenuOpen(ACT_WIFI) || ctl;
+        d.bt = g_s.bluetooth || MenuOpen(ACT_BLUETOOTH) || ctl;
+        d.btLive = MenuOpen(ACT_BLUETOOTH);
+        d.disk = g_s.disk;
+        if (d.disk) d.drive = DriveName();
+        d.netSpeed = g_s.netSpeed || MenuOpen(ACT_SYSTEM);
+        d.systemDrives = MenuOpen(ACT_SYSTEM);
+    }
+    bool changed;
+    {
+        PollLockGuard lk;
+        changed = !(d == g_pollDemand);
+        if (changed) g_pollDemand = d;
+    }
+    if (changed && g_pollWake) SetEvent(g_pollWake);
+}
+
+void PollKick() {
+    InterlockedExchange(&g_pollKick, 1);
+    if (g_pollWake) SetEvent(g_pollWake);
+}
+
+// UI-Thread: letzten Stand des Pollers uebernehmen
+void ApplySlowStatus() {
+    SlowStatus r;
+    {
+        PollLockGuard lk;
+        r = g_pollResult;
+    }
+    g_st.wifi = r.wifi;
+    g_st.signal = r.signal;
+    g_st.online = r.online;
+    g_st.btRadio = r.btRadio;
+    g_st.btConnected = r.btConnected;
+    g_btDevices = r.btDevices;
+    g_st.diskValid = r.diskValid;
+    g_st.diskFree = r.diskFree;
+    g_st.down = r.down;
+    g_st.up = r.up;
+    g_systemDrives = r.drives;
+}
+
+bool StartStatusPoller(HWND target) {
+    g_pollTarget = target;
+    g_pollStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_pollStop) goto fail;
+    g_pollWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g_pollWake) goto fail;
+    g_pollThread = CreateThread(nullptr, 0, StatusPollThread, nullptr, 0, nullptr);
+    if (!g_pollThread) goto fail;
+    return true;
+
+fail:
+    g_pollTarget = nullptr;
+    if (g_pollStop) { CloseHandle(g_pollStop); g_pollStop = nullptr; }
+    if (g_pollWake) { CloseHandle(g_pollWake); g_pollWake = nullptr; }
+    return false;
+}
+
+void StopStatusPoller() {
+    if (g_pollStop) SetEvent(g_pollStop);
+    if (g_pollThread) {
+        // Keine Synchronisations-Handles freigeben, solange der Worker sie noch nutzt.
+        // Ein endlicher Timeout mit anschliessendem CloseHandle waere ein Unload-Race.
+        DWORD waitResult = WAIT_OBJECT_0;
+        while ((waitResult = WaitForSingleObject(g_pollThread, INFINITE)) != WAIT_OBJECT_0) {
+            // Fail-closed: niemals den Mod-Code entladen, solange der Worker noch laufen koennte.
+            Wh_Log(L"[Top Menu Bar] Status poller wait failed (%lu); retrying shutdown",
+                   GetLastError());
+            Sleep(100);
+        }
+        CloseHandle(g_pollThread);
+        g_pollThread = nullptr;
+    }
+    g_pollTarget = nullptr;
+    if (g_pollStop) { CloseHandle(g_pollStop); g_pollStop = nullptr; }
+    if (g_pollWake) { CloseHandle(g_pollWake); g_pollWake = nullptr; }
+}
+
 void UpdateStatus() {
+    PERF();
     g_tickCount++;
 
     if (g_s.battery || MenuOpen(ACT_BATTERY) || MenuOpen(ACT_CONTROL)) {
@@ -1227,81 +2151,34 @@ void UpdateStatus() {
         }
     }
 
-    // Bluetooth (alle ~2 s)
-    if ((g_s.bluetooth || MenuOpen(ACT_BLUETOOTH) || MenuOpen(ACT_CONTROL)) && (g_tickCount % 4 == 1 || MenuOpen(ACT_BLUETOOTH))) {
-        BLUETOOTH_FIND_RADIO_PARAMS rp{sizeof(rp)};
-        HANDLE radio = nullptr;
-        HBLUETOOTH_RADIO_FIND rf = BluetoothFindFirstRadio(&rp, &radio);
-        g_st.btRadio = rf != nullptr;
-        if (radio) CloseHandle(radio);
-        if (rf) BluetoothFindRadioClose(rf);
-        g_st.btConnected = 0;
-        if (g_st.btRadio) {
-            BLUETOOTH_DEVICE_SEARCH_PARAMS sp{sizeof(sp)};
-            sp.fReturnConnected = TRUE;
-            BLUETOOTH_DEVICE_INFO di{sizeof(di)};
-            HBLUETOOTH_DEVICE_FIND df = BluetoothFindFirstDevice(&sp, &di);
-            if (df) {
-                do {
-                    if (di.fConnected) g_st.btConnected++;
-                    di.dwSize = sizeof(di);
-                } while (BluetoothFindNextDevice(df, &di));
-                BluetoothFindDeviceClose(df);
-            }
-        }
-    }
+    // WLAN, Bluetooth und Laufwerk werden vom Status-Poller-Thread abgefragt (siehe StatusPollThread).
 
-    if (g_s.wifi || MenuOpen(ACT_WIFI) || MenuOpen(ACT_CONTROL)) {
-        g_st.wifi = false;
-        g_st.signal = 0;
-        if (!g_wlan) {
-            DWORD ver = 0;
-            if (WlanOpenHandle(2, nullptr, &ver, &g_wlan) != ERROR_SUCCESS) g_wlan = nullptr;
-        }
-        if (g_wlan) {
-            PWLAN_INTERFACE_INFO_LIST list = nullptr;
-            if (WlanEnumInterfaces(g_wlan, nullptr, &list) == ERROR_SUCCESS && list) {
-                for (DWORD i = 0; i < list->dwNumberOfItems; i++) {
-                    auto& itf = list->InterfaceInfo[i];
-                    if (itf.isState != wlan_interface_state_connected) continue;
-                    DWORD sz = 0;
-                    PWLAN_CONNECTION_ATTRIBUTES conn = nullptr;
-                    if (WlanQueryInterface(g_wlan, &itf.InterfaceGuid,
-                                           wlan_intf_opcode_current_connection, nullptr,
-                                           &sz, (PVOID*)&conn, nullptr) == ERROR_SUCCESS && conn) {
-                        g_st.wifi = true;
-                        g_st.signal = (int)conn->wlanAssociationAttributes.wlanSignalQuality;
-                        WlanFreeMemory(conn);
-                        break;
-                    }
-                }
-                WlanFreeMemory(list);
-            }
-        }
-        g_st.online = false;
-        if (g_nlm) {
-            NLM_CONNECTIVITY c = NLM_CONNECTIVITY_DISCONNECTED;
-            if (SUCCEEDED(g_nlm->GetConnectivity(&c))) {
-                g_st.online = (c & (NLM_CONNECTIVITY_IPV4_INTERNET | NLM_CONNECTIVITY_IPV6_INTERNET |
-                                    NLM_CONNECTIVITY_IPV4_LOCALNETWORK |
-                                    NLM_CONNECTIVITY_IPV6_LOCALNETWORK)) != 0;
-            }
-        }
+    const bool needVolume = g_s.volume || MenuOpen(ACT_VOLUME) || MenuOpen(ACT_CONTROL);
+    const bool needAudio = needVolume || g_s.mediaButtons || g_s.outputIcon;
+    if (needAudio) RefreshAudioEndpointCache(false, needVolume);
+    else if (g_audioDevice || g_audioEndpoint) {
+        ReleaseCachedAudioEndpoint();
+        g_nextAudioDeviceCheck = 0;
     }
 
     if (g_s.volume || MenuOpen(ACT_VOLUME) || MenuOpen(ACT_CONTROL)) {
         g_st.hasAudio = false;
-        IAudioEndpointVolume* ep = GetEndpointVolume();
-        if (ep) {
-            BOOL m = FALSE;
-            if (SUCCEEDED(ep->GetMasterVolumeLevelScalar(&g_st.volume)) &&
-                SUCCEEDED(ep->GetMute(&m))) {
+        if (g_audioEndpoint) {
+            BOOL muted = FALSE;
+            if (SUCCEEDED(g_audioEndpoint->GetMasterVolumeLevelScalar(&g_st.volume)) &&
+                SUCCEEDED(g_audioEndpoint->GetMute(&muted))) {
                 g_st.hasAudio = true;
-                g_st.muted = m != FALSE;
+                g_st.muted = muted != FALSE;
+            } else {
+                // Ungueltiges COM-Interface verwerfen; der Cache aktiviert es beim naechsten Check neu.
+                g_audioEndpoint->Release();
+                g_audioEndpoint = nullptr;
             }
-            ep->Release();
         }
     }
+
+    if (g_s.mediaButtons || g_s.outputIcon) UpdateMediaState(g_audioDevice);
+    else { g_st.playing = false; g_st.devKind = 0; }
 
     if (g_s.cpu || MenuOpen(ACT_SYSTEM)) {
         FILETIME fi, fk, fu;
@@ -1317,53 +2194,33 @@ void UpdateStatus() {
 
     if (g_s.ram || MenuOpen(ACT_SYSTEM)) {
         MEMORYSTATUSEX ms{sizeof(ms)};
-        if (GlobalMemoryStatusEx(&ms)) g_st.ram = (int)ms.dwMemoryLoad;
-    }
-
-    if (g_s.netSpeed || MenuOpen(ACT_SYSTEM)) {
-        PMIB_IF_TABLE2 tbl = nullptr;
-        if (GetIfTable2(&tbl) == NO_ERROR && tbl) {
-            ULONG64 in = 0, out = 0;
-            for (ULONG i = 0; i < tbl->NumEntries; i++) {
-                auto& r = tbl->Table[i];
-                if (r.Type == IF_TYPE_SOFTWARE_LOOPBACK) continue;
-                if (!r.InterfaceAndOperStatusFlags.HardwareInterface) continue;
-                if (r.InterfaceAndOperStatusFlags.FilterInterface) continue;
-                if (r.OperStatus != IfOperStatusUp) continue;
-                in += r.InOctets;
-                out += r.OutOctets;
-            }
-            FreeMibTable(tbl);
-            ULONGLONG now = GetTickCount64();
-            if (g_lastNetTick && now > g_lastNetTick && in >= g_lastIn && out >= g_lastOut) {
-                double sec = (now - g_lastNetTick) / 1000.0;
-                g_st.down = (in - g_lastIn) / sec;
-                g_st.up = (out - g_lastOut) / sec;
-            }
-            g_lastIn = in; g_lastOut = out; g_lastNetTick = now;
+        if (GlobalMemoryStatusEx(&ms)) {
+            g_st.ram = (int)ms.dwMemoryLoad;
+            g_st.ramTotal = ms.ullTotalPhys;
+            g_st.ramAvailable = ms.ullAvailPhys;
         }
     }
 
     if (g_s.keyboard) {
+        static DWORD s_lastKeyboardThread = 0;
+        static HKL s_lastKeyboardLayout = nullptr;
         HWND fg = GetForegroundWindow();
         DWORD tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
         HKL hkl = GetKeyboardLayout(tid);
-        LANGID lang = LOWORD((UINT_PTR)hkl);
-        wchar_t loc[LOCALE_NAME_MAX_LENGTH] = L"";
-        wchar_t iso[16] = L"";
-        if (LCIDToLocaleName(MAKELCID(lang, SORT_DEFAULT), loc, LOCALE_NAME_MAX_LENGTH, 0) &&
-            GetLocaleInfoEx(loc, LOCALE_SISO639LANGNAME, iso, 16)) {
-            for (wchar_t* c = iso; *c; c++) *c = towupper(*c);
-            g_st.kbd = iso;
+        if (tid != s_lastKeyboardThread || hkl != s_lastKeyboardLayout) {
+            s_lastKeyboardThread = tid;
+            s_lastKeyboardLayout = hkl;
+            LANGID lang = LOWORD((UINT_PTR)hkl);
+            wchar_t loc[LOCALE_NAME_MAX_LENGTH] = L"";
+            wchar_t iso[16] = L"";
+            if (LCIDToLocaleName(MAKELCID(lang, SORT_DEFAULT), loc, LOCALE_NAME_MAX_LENGTH, 0) &&
+                GetLocaleInfoEx(loc, LOCALE_SISO639LANGNAME, iso, ARRAYSIZE(iso))) {
+                for (wchar_t* c = iso; *c; c++) *c = towupper(*c);
+                g_st.kbd = iso;
+            }
         }
     }
 
-    if (g_s.disk && (g_tickCount % 20 == 1 || !g_st.diskValid)) {
-        ULARGE_INTEGER freeAvail{}, total{};
-        std::wstring root = DriveName() + L"\\";
-        g_st.diskValid = GetDiskFreeSpaceExW(root.c_str(), &freeAvail, &total, nullptr) != 0;
-        g_st.diskFree = freeAvail.QuadPart;
-    }
 }
 
 // ======================================================================
@@ -1379,11 +2236,10 @@ void PositionAppBar(HWND h) {
     }
     int ht = MulDiv(g_s.height, ScaledDpi(h), 96);
 
-    // Ausgeblendete Leisten sind abgemeldet (ABM_REMOVE): keine ABM_*-Aufrufe, nichts reservieren.
-    // Nur Fenster und Auslöse-Streifen an der richtigen Stelle halten. Eine per Maus eingeblendete
-    // Leiste (peek) ist dagegen wieder angemeldet und nimmt den normalen Weg unten.
-    if (b && b->hidden && !b->peek) {
-        MoveWindow(h, mr.left, mr.top, mr.right - mr.left, ht, FALSE);
+    // Ausgeblendete und per Maus eingeblendete Leisten bleiben abgemeldet:
+    // Peek ist ein Overlay und reserviert keinen Platz für sich.
+    if (b && b->hidden) {
+        MoveWindow(h, mr.left, mr.top + b->slideOff, mr.right - mr.left, ht, FALSE);
         if (b->trig)
             SetWindowPos(b->trig, HWND_TOPMOST, mr.left, mr.top, mr.right - mr.left, 2, SWP_NOACTIVATE);
         return;
@@ -1540,6 +2396,185 @@ void IconVolume(HDC dc, float x, float cy, float s, int level, COLORREF fg) {
     }
 }
 
+// Kopfhörer im macOS-Stil (Breite ≈ 17 * s): Bügel + zwei gefüllte Ohrmuscheln
+void IconHeadphones(HDC dc, float x, float cy, float s, COLORREF fg) {
+    Gdiplus::Graphics g(dc);
+    SetupGraphics(g);
+    float cx = x + 8.5f * s, r = 6.4f * s, ay = cy + 0.8f * s;
+    Gdiplus::Pen p(GpCol(fg), 1.6f * s);
+    p.SetStartCap(Gdiplus::LineCapRound);
+    p.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawArc(&p, cx - r, ay - r, 2 * r, 2 * r, 180.0f, 180.0f);
+    Gdiplus::SolidBrush b(GpCol(fg));
+    float cw = 3.6f * s, ch = 6.4f * s;
+    Gdiplus::GraphicsPath left, right;
+    AddRoundRect(left, cx - r - cw / 2, ay - 0.6f * s, cw, ch, 1.5f * s);
+    AddRoundRect(right, cx + r - cw / 2, ay - 0.6f * s, cw, ch, 1.5f * s);
+    g.FillPath(&b, &left);
+    g.FillPath(&b, &right);
+}
+
+// Lautsprecher-Box im macOS-Stil (Breite ≈ 11 * s): Gehäuse mit Hochtöner und Tieftöner
+void IconSpeakerBox(HDC dc, float x, float cy, float s, COLORREF fg) {
+    Gdiplus::Graphics g(dc);
+    SetupGraphics(g);
+    float w = 10.0f * s, h = 14.0f * s;
+    Gdiplus::GraphicsPath body;
+    AddRoundRect(body, x + 0.5f * s, cy - h / 2, w, h, 2.2f * s);
+    Gdiplus::Pen p(GpCol(fg), 1.4f * s);
+    g.DrawPath(&p, &body);
+    Gdiplus::SolidBrush b(GpCol(fg));
+    float tw = 2.0f * s;
+    g.FillEllipse(&b, x + 0.5f * s + w / 2 - tw / 2, cy - h / 2 + 2.6f * s, tw, tw);
+    float wr = 2.3f * s, wy = cy + 2.4f * s;
+    Gdiplus::Pen wp(GpCol(fg), 1.3f * s);
+    g.DrawEllipse(&wp, x + 0.5f * s + w / 2 - wr, wy - wr, 2 * wr, 2 * wr);
+}
+
+// Monitor / HDMI-Gerät im macOS-Stil (Breite ≈ 16 * s)
+void IconDisplay(HDC dc, float x, float cy, float s, COLORREF fg) {
+    Gdiplus::Graphics g(dc);
+    SetupGraphics(g);
+    Gdiplus::GraphicsPath scr;
+    AddRoundRect(scr, x + 0.7f * s, cy - 6.0f * s, 14.6f * s, 9.6f * s, 1.8f * s);
+    Gdiplus::Pen p(GpCol(fg), 1.4f * s);
+    g.DrawPath(&p, &scr);
+    Gdiplus::Pen st(GpCol(fg), 1.5f * s);
+    st.SetStartCap(Gdiplus::LineCapRound);
+    st.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawLine(&st, x + 8.0f * s, cy + 3.6f * s, x + 8.0f * s, cy + 6.0f * s);
+    g.DrawLine(&st, x + 5.0f * s, cy + 6.2f * s, x + 11.0f * s, cy + 6.2f * s);
+}
+
+// Line-Out im macOS-Stil (Breite ≈ 13 * s): Klinkenstecker mit Kabel
+void IconLineOut(HDC dc, float x, float cy, float s, COLORREF fg) {
+    Gdiplus::Graphics g(dc);
+    SetupGraphics(g);
+    Gdiplus::SolidBrush b(GpCol(fg));
+    Gdiplus::Pen p(GpCol(fg), 1.4f * s);
+    p.SetStartCap(Gdiplus::LineCapRound);
+    p.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawLine(&p, x + 0.6f * s, cy, x + 2.4f * s, cy);                      // Kabel
+    Gdiplus::GraphicsPath grip;
+    AddRoundRect(grip, x + 2.4f * s, cy - 3.4f * s, 4.2f * s, 6.8f * s, 1.3f * s);
+    g.FillPath(&b, &grip);                                                  // Griff
+    Gdiplus::GraphicsPath barrel;
+    AddRoundRect(barrel, x + 6.6f * s, cy - 1.7f * s, 3.0f * s, 3.4f * s, 0.6f * s);
+    g.DrawPath(&p, &barrel);                                                // Hülse
+    Gdiplus::GraphicsPath tip;
+    AddRoundRect(tip, x + 9.6f * s, cy - 1.0f * s, 3.2f * s, 2.0f * s, 1.0f * s);
+    g.FillPath(&b, &tip);                                                   // Spitze
+}
+
+// Digital / S-PDIF im macOS-Stil (Breite ≈ 12 * s): Toslink-Stecker
+void IconDigital(HDC dc, float x, float cy, float s, COLORREF fg) {
+    Gdiplus::Graphics g(dc);
+    SetupGraphics(g);
+    Gdiplus::Pen p(GpCol(fg), 1.4f * s);
+    p.SetLineJoin(Gdiplus::LineJoinRound);
+    Gdiplus::GraphicsPath body;
+    AddRoundRect(body, x + 0.7f * s, cy - 5.2f * s, 10.6f * s, 10.4f * s, 2.0f * s);
+    g.DrawPath(&p, &body);
+    Gdiplus::SolidBrush b(GpCol(fg));
+    Gdiplus::GraphicsPath core;
+    AddRoundRect(core, x + 3.7f * s, cy - 2.0f * s, 4.6f * s, 4.0f * s, 0.9f * s);
+    g.FillPath(&b, &core);
+    g.DrawLine(&p, x + 4.2f * s, cy - 5.2f * s, x + 4.2f * s, cy - 3.4f * s);  // Kerbe
+    g.DrawLine(&p, x + 7.8f * s, cy - 5.2f * s, x + 7.8f * s, cy - 3.4f * s);
+}
+
+// Netzwerk / Remote-Gerät im macOS-Stil (Breite ≈ 14 * s): Globus
+void IconRemote(HDC dc, float x, float cy, float s, COLORREF fg) {
+    Gdiplus::Graphics g(dc);
+    SetupGraphics(g);
+    Gdiplus::Pen p(GpCol(fg), 1.3f * s);
+    float cx = x + 7.0f * s, r = 6.2f * s;
+    g.DrawEllipse(&p, cx - r, cy - r, 2 * r, 2 * r);
+    g.DrawEllipse(&p, cx - 2.9f * s, cy - r, 5.8f * s, 2 * r);
+    g.DrawLine(&p, cx - r, cy, cx + r, cy);
+}
+
+// Hörer (Telefon) im macOS-Stil (Breite ≈ 15 * s): flacher Bügel mit Hör- und Sprechmuschel
+void IconHandset(HDC dc, float x, float cy, float s, COLORREF fg) {
+    Gdiplus::Graphics g(dc);
+    SetupGraphics(g);
+    float cx = x + 7.5f * s, r = 8.0f * s, ay = cy + 5.8f * s;
+    Gdiplus::Pen p(GpCol(fg), 2.0f * s);
+    p.SetStartCap(Gdiplus::LineCapRound);
+    p.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawArc(&p, cx - r, ay - r, 2 * r, 2 * r, 228.0f, 84.0f);
+    Gdiplus::SolidBrush b(GpCol(fg));
+    float pw = 4.2f * s, ph = 3.4f * s;
+    float ex = r * 0.669f;  // |cos/sin| der Bogenenden (228° / 312°)
+    float ey = r * 0.743f;
+    Gdiplus::GraphicsPath l, rr;
+    AddRoundRect(l, cx - ex - pw / 2, ay - ey - 0.4f * s, pw, ph, 1.2f * s);
+    AddRoundRect(rr, cx + ex - pw / 2, ay - ey - 0.4f * s, pw, ph, 1.2f * s);
+    g.FillPath(&b, &l);
+    g.FillPath(&b, &rr);
+}
+
+// Breite (in DIP) und Zeichenfunktion des Gerätesymbols (macOS-Stil)
+static float DevShapeW(int kind) {
+    switch (kind) {
+    case 1: return 17;
+    case 3: return 16;
+    case 4: return 13;
+    case 5: return 12;
+    case 6: return 14;
+    case 7: return 15;
+    default: return 11;
+    }
+}
+
+void DrawDevShape(HDC dc, int kind, float x, float cy, float s, COLORREF fg) {
+    switch (kind) {
+    case 1: IconHeadphones(dc, x, cy, s, fg); break;
+    case 3: IconDisplay(dc, x, cy, s, fg); break;
+    case 4: IconLineOut(dc, x, cy, s, fg); break;
+    case 5: IconDigital(dc, x, cy, s, fg); break;
+    case 6: IconRemote(dc, x, cy, s, fg); break;
+    case 7: IconHandset(dc, x, cy, s, fg); break;
+    default: IconSpeakerBox(dc, x, cy, s, fg); break;
+    }
+}
+
+// Medien-Symbole (Breite ≈ 12 * s): 0 = zurück, 1 = Wiedergabe, 2 = Pause, 3 = weiter
+void IconMedia(HDC dc, float x, float cy, float s, int kind, COLORREF fg) {
+    Gdiplus::Graphics g(dc);
+    SetupGraphics(g);
+    Gdiplus::SolidBrush b(GpCol(fg));
+    Gdiplus::Pen edge(GpCol(fg), 1.0f * s);
+    edge.SetLineJoin(Gdiplus::LineJoinRound);
+    auto tri = [&](float x1, float y1, float x2, float y2, float x3, float y3) {
+        Gdiplus::PointF pts[3] = {{x1, y1}, {x2, y2}, {x3, y3}};
+        g.FillPolygon(&b, pts, 3);
+        g.DrawPolygon(&edge, pts, 3);
+    };
+    auto bar = [&](float bx, float bw, float h) {
+        Gdiplus::GraphicsPath p;
+        AddRoundRect(p, bx, cy - h / 2, bw, h, 0.7f * s);
+        g.FillPath(&b, &p);
+    };
+    switch (kind) {
+    case 0:  // |◀
+        bar(x + 0.8f * s, 1.8f * s, 9.0f * s);
+        tri(x + 11.2f * s, cy - 4.6f * s, x + 11.2f * s, cy + 4.6f * s, x + 3.6f * s, cy);
+        break;
+    case 1:  // ▶
+        tri(x + 1.8f * s, cy - 5.0f * s, x + 1.8f * s, cy + 5.0f * s, x + 10.4f * s, cy);
+        break;
+    case 2:  // ❚❚
+        bar(x + 2.0f * s, 2.4f * s, 10.0f * s);
+        bar(x + 7.6f * s, 2.4f * s, 10.0f * s);
+        break;
+    default:  // ▶|
+        tri(x + 0.8f * s, cy - 4.6f * s, x + 0.8f * s, cy + 4.6f * s, x + 8.4f * s, cy);
+        bar(x + 9.4f * s, 1.8f * s, 9.0f * s);
+        break;
+    }
+}
+
 // Lupe (Breite ≈ 15 * s)
 void IconSearch(HDC dc, float x, float cy, float s, COLORREF fg) {
     Gdiplus::Graphics g(dc);
@@ -1590,6 +2625,32 @@ std::vector<BYTE> g_logoMask;  // size * size, 0..255
 int g_logoSize = 0;
 std::wstring g_logoFor;
 bool g_logoOk = false;
+HDC g_logoDrawDc = nullptr;
+HBITMAP g_logoDrawBitmap = nullptr;
+HGDIOBJ g_logoDrawOldBitmap = nullptr;
+DWORD* g_logoDrawPixels = nullptr;
+int g_logoDrawSize = 0;
+COLORREF g_logoDrawColor = 0;
+bool g_logoDrawColorValid = false;
+
+void ReleaseLogoDrawSurface() {
+    if (g_logoDrawDc && g_logoDrawBitmap) GdiFlush();
+    if (g_logoDrawDc && g_logoDrawOldBitmap) {
+        HGDIOBJ selected = SelectObject(g_logoDrawDc, g_logoDrawOldBitmap);
+        if (!selected || selected == HGDI_ERROR) {
+            DeleteDC(g_logoDrawDc);
+            g_logoDrawDc = nullptr;
+        }
+    }
+    if (g_logoDrawBitmap) DeleteObject(g_logoDrawBitmap);
+    if (g_logoDrawDc) DeleteDC(g_logoDrawDc);
+    g_logoDrawDc = nullptr;
+    g_logoDrawBitmap = nullptr;
+    g_logoDrawOldBitmap = nullptr;
+    g_logoDrawPixels = nullptr;
+    g_logoDrawSize = 0;
+    g_logoDrawColorValid = false;
+}
 
 bool LoadLogoMask(const std::wstring& path, int size, std::vector<BYTE>& out) {
     if (path.empty() || size <= 0) return false;
@@ -1685,6 +2746,7 @@ bool LoadLogoMask(const std::wstring& path, int size, std::vector<BYTE>& out) {
 
 bool EnsureLogo(int size) {
     if (g_logoSize == size && g_logoFor == g_s.logoPath) return g_logoOk;
+    ReleaseLogoDrawSurface();
     g_logoOk = LoadLogoMask(g_s.logoPath, size, g_logoMask);
     g_logoSize = size;
     g_logoFor = g_s.logoPath;
@@ -1693,29 +2755,53 @@ bool EnsureLogo(int size) {
 
 // Logo-Maske in einer Farbe zeichnen
 void DrawLogoMask(HDC dc, int x, int y, int size, COLORREF col) {
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = size;
-    bi.bmiHeader.biHeight = -size;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bmp || !bits) return;
-    DWORD* p = (DWORD*)bits;
-    for (size_t i = 0; i < (size_t)size * size; i++) {
-        DWORD a = g_logoMask[i];
-        p[i] = (a << 24) | ((GetRValue(col) * a / 255) << 16) | ((GetGValue(col) * a / 255) << 8) |
-               (GetBValue(col) * a / 255);
+    if (size <= 0 || g_logoMask.size() < (size_t)size * size) return;
+
+    if (!g_logoDrawDc || !g_logoDrawBitmap || !g_logoDrawPixels ||
+        g_logoDrawSize != size) {
+        ReleaseLogoDrawSurface();
+        g_logoDrawDc = CreateCompatibleDC(dc);
+        if (!g_logoDrawDc) return;
+
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = size;
+        bi.bmiHeader.biHeight = -size;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        g_logoDrawBitmap = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!g_logoDrawBitmap || !bits) {
+            ReleaseLogoDrawSurface();
+            return;
+        }
+        g_logoDrawOldBitmap = SelectObject(g_logoDrawDc, g_logoDrawBitmap);
+        if (!g_logoDrawOldBitmap || g_logoDrawOldBitmap == HGDI_ERROR) {
+            ReleaseLogoDrawSurface();
+            return;
+        }
+        g_logoDrawPixels = static_cast<DWORD*>(bits);
+        g_logoDrawSize = size;
     }
-    HDC src = CreateCompatibleDC(dc);
-    HGDIOBJ old = SelectObject(src, bmp);
+
+    if (!g_logoDrawColorValid || g_logoDrawColor != col) {
+        // Flush prior blits before overwriting a DIB that may still be used by GDI.
+        GdiFlush();
+        const DWORD red = GetRValue(col);
+        const DWORD green = GetGValue(col);
+        const DWORD blue = GetBValue(col);
+        for (size_t i = 0, count = (size_t)size * size; i < count; i++) {
+            const DWORD a = g_logoMask[i];
+            g_logoDrawPixels[i] = (a << 24) | ((red * a / 255) << 16) |
+                                  ((green * a / 255) << 8) | (blue * a / 255);
+        }
+        g_logoDrawColor = col;
+        g_logoDrawColorValid = true;
+    }
+
     BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    GdiAlphaBlend(dc, x, y, size, size, src, 0, 0, size, size, bf);
-    SelectObject(src, old);
-    DeleteDC(src);
-    DeleteObject(bmp);
+    GdiAlphaBlend(dc, x, y, size, size, g_logoDrawDc, 0, 0, size, size, bf);
 }
 
 // Zeichnet den Inhalt der Leiste (ohne Hintergrund) auf eine Fläche in "clear"
@@ -1725,9 +2811,9 @@ void DrawContent(HDC mem, RECT rc, COLORREF clear) {
     int iconGap = MulDiv(g_s.iconGap, dpi, 96);
     COLORREF dim = Blend(g_s.fg, g_s.bg, 55);
 
-    HBRUSH cb = CreateSolidBrush(clear);
+    HBRUSH cb = (HBRUSH)GetStockObject(DC_BRUSH);
+    SetDCBrushColor(mem, clear);
     FillRect(mem, &rc, cb);
-    DeleteObject(cb);
     SetBkMode(mem, TRANSPARENT);
 
     // Abstand von Zeilenoberkante zur optischen Mitte der Großbuchstaben/Ziffern
@@ -1943,6 +3029,36 @@ void DrawContent(HDC mem, RECT rc, COLORREF clear) {
                     }
                 });
             }
+            // Ausgabegerät-Symbol (Kopfhörer / Lautsprecher / Monitor); Klick öffnet das Ton-Menü
+            if (g_s.outputIcon && g_st.devKind) {
+                module(ACT_OUTPUT, [&] {
+                    int k = g_st.devKind;
+                    if (mac) {
+                        drawShape(DevShapeW(k), [&](float lx) { DrawDevShape(mem, k, lx, cy, sc, g_s.fg); });
+                    } else {
+                        drawGlyph(DevGlyph(k), g_s.fg);
+                    }
+                });
+            }
+            // Medien-Tasten: zurück · Pause/Wiedergabe · weiter (immer sichtbar, Symbol wechselt je nach Wiedergabe)
+            if (g_s.mediaButtons) {
+                int bgap = MulDiv(10, dpi, 96);
+                auto btn = [&](Action act, int kind) {
+                    int right = x;
+                    if (mac) {
+                        drawShape(12, [&](float lx) { IconMedia(mem, lx, cy, sc, kind, g_s.fg); });
+                    } else {
+                        static const wchar_t gl[] = {0xE892, 0xE768, 0xE769, 0xE893};  // prev, play, pause, next
+                        drawGlyph(gl[kind], g_s.fg);
+                    }
+                    g_cur->hits.push_back({x - bgap / 2, right + bgap / 2, act});
+                    x -= bgap;
+                };
+                btn(ACT_MEDIA_NEXT, 3);
+                btn(ACT_MEDIA_PLAY, g_st.playing ? 2 : 1);
+                btn(ACT_MEDIA_PREV, 0);
+                if (iconGap > bgap) x -= iconGap - bgap;
+            }
             break;
         }
         case M_WIFI: {
@@ -2051,7 +3167,7 @@ void DrawContent(HDC mem, RECT rc, COLORREF clear) {
     }
 
     // App-Menüs (Datei, Bearbeiten, …) neben dem App-Namen
-    if (g_s.appMenus && g_s.customMenus) {
+    if (g_s.appMenus && (g_s.customMenus || g_s.hideNativeMenus)) {
         int gap = MulDiv(18, dpi, 96);
         for (size_t i = 0; i < g_appMenuTitles.size(); i++) {
             std::wstring t = T(g_appMenuTitles[i]);
@@ -2088,29 +3204,17 @@ void Render(HWND h) {
     if (blk) { g_s.fg = RGB(255, 255, 255); g_s.bg = RGB(0, 0, 0); }
     struct Restore { COLORREF f, b; bool on; ~Restore() { if (on) { g_s.fg = f; g_s.bg = b; } } } restoreColors{savedFg, savedBg, blk};
 
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = w;
-    bi.bmiHeader.biHeight = -ht;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-
     HDC screen = GetDC(nullptr);
-    void* pk = nullptr;
-    void* pw = nullptr;
-    HBITMAP bk = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &pk, nullptr, 0);
-    HBITMAP bw = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &pw, nullptr, 0);
-    if (!bk || !bw) {
-        if (bk) DeleteObject(bk);
-        if (bw) DeleteObject(bw);
+    if (!screen) return;
+    if (!g_cur->renderBlack.Ensure(screen, w, ht) ||
+        !g_cur->renderWhite.Ensure(screen, w, ht)) {
         ReleaseDC(nullptr, screen);
         return;
     }
-    HDC dk = CreateCompatibleDC(screen);
-    HDC dw = CreateCompatibleDC(screen);
-    HGDIOBJ ok_ = SelectObject(dk, bk);
-    HGDIOBJ ow_ = SelectObject(dw, bw);
+    HDC dk = g_cur->renderBlack.dc;
+    HDC dw = g_cur->renderWhite.dc;
+    DWORD* pk = g_cur->renderBlack.pixels;
+    DWORD* pw = g_cur->renderWhite.pixels;
 
     RECT rc{0, 0, w, ht};
     g_hiRects.clear();
@@ -2135,8 +3239,8 @@ void Render(HWND h) {
     int bG = tG * bgA / 255;
     int bB = tB * bgA / 255;
 
-    DWORD* K = (DWORD*)pk;
-    DWORD* W = (DWORD*)pw;
+    DWORD* K = pk;
+    DWORD* W = pw;
     int n = w * ht;
     for (int i = 0; i < n; i++) {
         if (custom) {
@@ -2177,17 +3281,77 @@ void Render(HWND h) {
     BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     UpdateLayeredWindow(h, screen, &dst, &sz, dk, &src, 0, &bf, ULW_ALPHA);
 
-    SelectObject(dk, ok_);
-    SelectObject(dw, ow_);
-    DeleteDC(dk);
-    DeleteDC(dw);
-    DeleteObject(bk);
-    DeleteObject(bw);
     ReleaseDC(nullptr, screen);
 }
 
+// ---------- Aenderungserkennung: nur neu zeichnen, wenn sich etwas Sichtbares geaendert hat ----------
+struct SigHash {
+    ULONGLONG h = 1469598103934665603ULL;
+    void add(ULONGLONG v) { h ^= v; h *= 1099511628211ULL; }
+    void add(const std::wstring& str) {
+        for (wchar_t c : str) add((ULONGLONG)c);
+        add(0x10FFFFULL);
+    }
+};
+
+static int WifiBarsSig(int sig) { return (sig >= 25) + (sig >= 34) + (sig >= 50) + (sig >= 67) + (sig >= 75); }
+
+// Fingerabdruck von allem, was die Leiste aus dem Systemzustand zeichnet – auf die sichtbare
+// Genauigkeit gerundet (Akku-Prozent ja, WLAN-Rohwert nein).
+ULONGLONG BarSignature() {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    SigHash s;
+    if (g_s.showClock || g_s.showWeek) {
+        s.add((ULONGLONG)st.wYear * 512 + (ULONGLONG)st.wMonth * 32 + st.wDay);
+        s.add((ULONGLONG)st.wHour * 60 + st.wMinute);
+        if (g_s.timeFormat.find(L's') != std::wstring::npos) s.add(st.wSecond);  // Sekunden nur, wenn angezeigt
+    }
+    if (g_s.battery && g_st.hasBattery) {
+        s.add((ULONGLONG)g_st.battery);
+        s.add((ULONGLONG)g_st.charging | ((ULONGLONG)g_st.saver << 1));
+        if (g_s.batteryTime && !g_st.charging) s.add(g_st.batteryTime == (DWORD)-1 ? 0xFFFFFFFFULL : g_st.batteryTime / 60);
+    }
+    if (g_s.volume && g_st.hasAudio) {
+        int level = (g_st.muted || g_st.volume < 0.005f) ? 0 : g_st.volume < 0.34f ? 1 : g_st.volume < 0.67f ? 2 : 3;
+        s.add((ULONGLONG)level);
+    }
+    s.add(g_s.outputIcon ? (ULONGLONG)g_st.devKind : 0ULL);
+    s.add(g_s.mediaButtons && g_st.playing ? 1ULL : 0ULL);
+    if (g_s.wifi) {
+        s.add((ULONGLONG)g_st.wifi | ((ULONGLONG)g_st.online << 1));
+        s.add((ULONGLONG)WifiBarsSig(g_st.signal));
+    }
+    if (g_s.bluetooth) s.add(g_st.btRadio ? 1ULL : 0ULL);
+    if (g_s.keyboard) s.add(g_st.kbd);
+    if (g_s.netSpeed) {
+        s.add(FmtRate(g_st.up));
+        s.add(FmtRate(g_st.down));
+    }
+    if (g_s.ram) s.add((ULONGLONG)g_st.ram);
+    if (g_s.cpu) s.add((ULONGLONG)g_st.cpu);
+    if (g_s.disk && g_st.diskValid) {
+        s.add(DriveName());
+        s.add(FmtSize(g_st.diskFree));
+    }
+    if (g_s.uptime) s.add(GetTickCount64() / 60000);
+    return s.h;
+}
+
+static ULONGLONG g_lastBarSig = 0;
+
 void RenderAll() {
+    ULONGLONG sig = BarSignature();
     for (auto b : g_bars) Render(b->hwnd);
+    g_lastBarSig = sig;
+}
+
+// Mehrere Ausloeser (Fokuswechsel, Energie-Ereignisse, Poller …) kollabieren zu einem Neuzeichnen
+static bool g_renderPending = false;
+void RequestRender() {
+    if (g_renderPending || !g_hwnd) return;
+    g_renderPending = true;
+    if (!PostMessageW(g_hwnd, WM_TMB_RENDER, 0, 0)) g_renderPending = false;
 }
 
 const Hit* HitAt(HWND h, int px) {
@@ -2204,20 +3368,164 @@ Action HitTest(HWND h, int px) {
     return hit ? hit->act : ACT_NONE;
 }
 
-void Refresh() {
+HWND BarZOrder();
+ULONGLONG PopupExtraSignature();
+// Diese WinRT-/Radio-Zustaende werden weiter unten definiert, aber bereits vom
+// aktionsspezifischen Popup-Fingerabdruck verwendet.
+extern volatile LONG g_btState;
+extern volatile LONG g_wifiWrState;
+extern ULONGLONG g_radioOvUntil[2];
+extern bool g_radioOv[2];
+
+// Fingerabdruck nur der Daten, die das jeweils offene Menue tatsaechlich darstellt.
+static ULONGLONG PopupSignature() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    SigHash s;
+    s.add(static_cast<ULONGLONG>(g_popupAct));
+
+    switch (g_popupAct) {
+    case ACT_CLOCK:
+        s.add((ULONGLONG)st.wYear * 512 + (ULONGLONG)st.wMonth * 32 + st.wDay);
+        s.add((ULONGLONG)st.wHour * 3600 + (ULONGLONG)st.wMinute * 60 + st.wSecond);
+        break;
+    case ACT_BATTERY:
+        s.add((ULONGLONG)g_st.hasBattery | ((ULONGLONG)g_st.battery << 1));
+        s.add((ULONGLONG)g_st.charging | ((ULONGLONG)g_st.saver << 1));
+        s.add(g_st.batteryTime == (DWORD)-1 ? 0xFFFFFFFFULL : g_st.batteryTime / 60);
+        break;
+    case ACT_VOLUME:
+        s.add((ULONGLONG)(g_st.volume * 1000.f));
+        s.add((ULONGLONG)g_st.muted | ((ULONGLONG)g_st.hasAudio << 1));
+        s.add(g_audioDeviceId);
+        break;
+    case ACT_OUTPUT:
+        s.add((ULONGLONG)g_st.devKind);
+        s.add(g_audioDeviceId);
+        break;
+    case ACT_WIFI:
+        s.add((ULONGLONG)g_st.wifi | ((ULONGLONG)g_st.online << 1));
+        s.add((ULONGLONG)g_st.signal);
+        s.add((ULONGLONG)(LONG)g_wifiWrState);
+        s.add(GetTickCount64() < g_radioOvUntil[0] ? 1ULL : 0ULL);
+        s.add(g_radioOv[0] ? 1ULL : 0ULL);
+        break;
+    case ACT_BLUETOOTH:
+        s.add((ULONGLONG)g_st.btRadio | ((ULONGLONG)g_st.btConnected << 1));
+        s.add((ULONGLONG)(LONG)g_btState);
+        s.add(GetTickCount64() < g_radioOvUntil[1] ? 1ULL : 0ULL);
+        s.add(g_radioOv[1] ? 1ULL : 0ULL);
+        for (const auto& d : g_btDevices) {
+            s.add(d.name);
+            s.add(d.address);
+            s.add((ULONGLONG)d.connected);
+            s.add((ULONGLONG)d.cod);
+        }
+        break;
+    case ACT_SYSTEM:
+        s.add((ULONGLONG)g_st.cpu | ((ULONGLONG)g_st.ram << 8));
+        s.add(g_st.ramTotal >> 20);
+        s.add(g_st.ramAvailable >> 20);
+        s.add((ULONGLONG)(g_st.down / 128.0));
+        s.add((ULONGLONG)(g_st.up / 128.0));
+        s.add(GetTickCount64() / 60000);
+        for (const auto& d : g_systemDrives) {
+            s.add(d.root);
+            s.add(d.freeBytes >> 20);
+            s.add(d.totalBytes >> 20);
+        }
+        break;
+    case ACT_CONTROL:
+        s.add((ULONGLONG)g_st.battery | ((ULONGLONG)g_st.charging << 8) |
+              ((ULONGLONG)g_st.saver << 9) | ((ULONGLONG)g_st.hasBattery << 10));
+        s.add((ULONGLONG)(g_st.volume * 1000.f) | ((ULONGLONG)g_st.muted << 16));
+        s.add((ULONGLONG)g_st.playing);
+        s.add((ULONGLONG)g_st.hasAudio | ((ULONGLONG)g_st.devKind << 1));
+        s.add(g_audioDeviceId);
+        s.add((ULONGLONG)g_st.wifi | ((ULONGLONG)g_st.online << 1));
+        s.add((ULONGLONG)g_st.signal);
+        s.add((ULONGLONG)g_st.btRadio | ((ULONGLONG)g_st.btConnected << 1));
+        s.add(PopupExtraSignature());
+        break;
+    case ACT_KBD:
+        s.add(g_st.kbd);
+        break;
+    default:
+        // Andere Menues werden nur ueber ihr eigenes Intervall aktualisiert.
+        break;
+    }
+    return s.h;
+}
+
+static ULONGLONG g_lastPopupSig = 0;
+static ULONGLONG g_lastPopupRefreshTick = 0;
+
+static ULONGLONG PopupFallbackInterval(Action a) {
+    switch (a) {
+    case ACT_WIFI:
+    case ACT_BLUETOOTH:
+    case ACT_VOLUME:
+    case ACT_OUTPUT:
+    case ACT_TRAY:
+    case ACT_APP:
+        return 5000;   // Listen koennen sich ohne Statuswert-Aenderung veraendern
+    case ACT_SYSTEM:
+        return 10000;  // Laufwerkslabels/-groessen werden im selben Intervall ermittelt
+    default:
+        return 30000;  // statische Menues benoetigen nur selten einen Sicherheits-Refresh
+    }
+}
+
+// Zyklischer Tick (500 ms). Fragt nur den schnellen Zustand ab und zeichnet nur bei sichtbarer Aenderung.
+void Refresh(bool force = false) {
+    PERF();
     if (g_bars.empty()) return;
+    static bool s_wasBusy = false;
+    bool busy = !g_popup && BarZOrder() == HWND_BOTTOM;  // fullscreen app/game active
+    if (busy) {                                          // bar isn't visible anyway
+        s_wasBusy = true;
+        PublishPollDemand(true);                         // Poller schlafen legen
+        return;
+    }
+    PublishPollDemand();
+    if (s_wasBusy) {                                      // fullscreen just ended
+        s_wasBusy = false;
+        force = true;                                     // waehrend des Vollbilds wurde nicht gezeichnet
+        for (auto b : g_bars)
+            if (!b->hidden)
+                SetWindowPos(b->hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     UpdateStatus();
     // Hintergrundbild jede Minute neu laden (z. B. bei Diashow)
-    if (g_s.effect == FX_CUSTOM && g_tickCount % 120 == 0) MarkWallDirty();
-    RenderAll();
-    if (g_popupAct != ACT_APPMENU) PopupRefresh();  // App-Menüs nicht ständig neu einlesen
+    if (g_s.effect == FX_CUSTOM && g_tickCount % 120 == 0) {
+        MarkWallDirty();
+        force = true;
+    }
+    if (force || BarSignature() != g_lastBarSig) RenderAll();
+    // Menues werden bei relevanten Zustandsaenderungen aktualisiert; ein
+    // aktionsspezifischer Sicherheits-Timer faengt nicht gemeldete Listen-Aenderungen ab.
+    // App-Menues werden nicht staendig neu eingelesen.
+    if (g_popup && g_popupAct != ACT_APPMENU) {
+        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG ps = PopupSignature();
+        const bool fallbackDue = !g_lastPopupRefreshTick ||
+            now - g_lastPopupRefreshTick >= PopupFallbackInterval(g_popupAct);
+        if (force || ps != g_lastPopupSig || fallbackDue) {
+            g_lastPopupSig = ps;
+            g_lastPopupRefreshTick = now;
+            PopupRefresh();
+        }
+    }
 }
 
 // Einstellungen übernehmen + speichern
 void ApplyPopupAccent(HWND h);
+void SyncHotkey();
 void SyncBars();
 void UpdateAutoHideState();
 void UpdateTriggers();
+void ApplyNativeMenus();
 
 void Commit() {
     Normalize();
@@ -2225,14 +3533,16 @@ void Commit() {
     SaveSettings();
     if (g_hwnd) {
         SyncBars();
+        ApplyNativeMenus();     // native Menüleisten ausblenden / wiederherstellen
         for (auto b : g_bars) {
             ApplyAccent(b->hwnd);
             PositionAppBar(b->hwnd);
         }
         UpdateAutoHideState();  // Auto-Ausblenden sofort übernehmen (an/aus, Monitor-Wechsel)
         UpdateTriggers();       // Rand-Streifen / Raw-Input an die neue Stärke anpassen
-        g_st.diskValid = false;
-        Refresh();
+        SyncHotkey();           // Win+Alt+Leertaste an/aus
+        PublishPollDemand();  // Poller bekommt neuen Bedarf (z. B. anderes Laufwerk, Modul an/aus)
+        Refresh(true);
     }
 }
 
@@ -2242,7 +3552,7 @@ void Commit() {
 enum { ID_HEIGHT = 101, ID_OPACITY, ID_BG, ID_FG, ID_EFFECT, ID_RESET, ID_CLOSE, ID_BLUR,
        ID_MENUOPACITY, ID_MENUEFFECT, ID_THEME, ID_BARTEXT, ID_HLMODE, ID_HLCOLOR, ID_HLOPACITY,
        ID_CARDOPACITY, ID_MONITOR, ID_STYLE, ID_LOGOMODE, ID_LOGOBROWSE, ID_GAP, ID_ORDERLIST,
-       ID_ORDERUP, ID_ORDERDOWN, ID_ORDERRESET, ID_SCALE, ID_FONTWEIGHT, ID_EDGEPUSH };
+       ID_ORDERUP, ID_ORDERDOWN, ID_ORDERRESET, ID_SCALE, ID_FONTWEIGHT, ID_EDGEPUSH, ID_TRAYFILTER };
 
 #define WM_SETTINGS_REBUILD (WM_APP + 10)
 
@@ -2325,7 +3635,7 @@ void DefineUi() {
     AddUi(1, UI_SLIDER, L"Höhe", ID_HEIGHT);
     AddUi(1, UI_SLIDER, L"Deckkraft", ID_OPACITY);
     AddUi(1, UI_COMBO, L"Effekt", ID_EFFECT);
-    AddUi(1, UI_SLIDER, L"Blur-Stärke (nur „Blur einstellbar“)", ID_BLUR);
+    AddUi(1, UI_SLIDER, L"Blur-Stärke (nur Blur einstellbar)", ID_BLUR);
     // Leiste
     AddUi(2, UI_SECTION, L"Links");
     AddUi(2, UI_TOGGLE, L"Logo anzeigen", 201);
@@ -2333,16 +3643,20 @@ void DefineUi() {
     AddUi(2, UI_EDITBROWSE, L"Eigenes Logo (Bilddatei)", 304);
     AddUi(2, UI_TOGGLE, L"Name der aktiven App", 202);
     AddUi(2, UI_TOGGLE, L"App-Menüs (Datei, Bearbeiten …)", 227);
+    AddUi(2, UI_TOGGLE, L"Native Menüleisten der Apps ausblenden", 235);
+    AddUi(2, UI_EDIT, L"Ausnahmen (z. B. app.exe; foo.exe)", 305);
     AddUi(2, UI_SECTION, L"Rechts");
     AddUi(2, UI_COMBO, L"Symbol-Stil", ID_STYLE);
     AddUi(2, UI_SLIDER, L"Abstand zwischen den Symbolen", ID_GAP);
     AddUi(2, UI_ORDER, L"Reihenfolge der Symbole (links → rechts)", ID_ORDERLIST);
     // Statusanzeigen
     AddUi(3, UI_SECTION, L"Anzeigen");
-    static const int statusIds[] = {210, 211, 226, 212, 213, 214, 224, 225, 221, 215, 216, 217, 218, 219, 220};
+    static const int statusIds[] = {210, 211, 230, 231, 232, 233, 234, 226, 212, 213, 214, 224, 225, 221, 215, 216, 217, 218, 219, 220};
     for (int id : statusIds) AddUi(3, UI_TOGGLE2, FindCheck(id)->label, id);
     AddUi(3, UI_SECTION, L"Speicherplatz");
     AddUi(3, UI_EDIT, L"Laufwerk", 303);
+    AddUi(3, UI_SECTION, L"Tray-Symbole");
+    AddUi(3, UI_COMBO, L"Symbolqualität (Tray-Menü)", ID_TRAYFILTER);
     // Uhr
     AddUi(4, UI_SECTION, L"Uhr");
     AddUi(4, UI_TOGGLE, L"Uhr anzeigen", 203);
@@ -2441,6 +3755,13 @@ void FillCombo(HWND cb, int id) {
     case ID_STYLE: add(L"Windows 11"); add(L"macOS-Stil"); break;
     case ID_MENUEFFECT: add(L"Kein Effekt"); add(L"Unschärfe (Blur)"); add(L"Acryl"); break;
     case ID_HLMODE: add(L"Windows-Akzentfarbe"); add(L"Eigene Farbe"); add(L"Aus"); break;
+    case ID_TRAYFILTER:
+        add(L"Lanczos 3 (am schärfsten)");
+        add(L"Lanczos 2 (scharf, weniger Überschwingen)");
+        add(L"Mitchell (weich)");
+        add(L"Fläche (Box)");
+        add(L"Aus (Windows-Standard)");
+        break;
     case ID_FONTWEIGHT: add(L"Automatisch"); add(L"Dünn"); add(L"Normal"); add(L"Mittel"); add(L"Halbfett"); add(L"Fett"); break;
     }
 }
@@ -2493,6 +3814,7 @@ int* ComboField(int id) {
     case ID_MENUEFFECT: return &g_s.menuEffect;
     case ID_HLMODE: return &g_s.highlightMode;
     case ID_FONTWEIGHT: return &g_s.fontWeight;
+    case ID_TRAYFILTER: return &g_s.trayFilter;
     }
     return nullptr;
 }
@@ -3122,9 +4444,22 @@ struct IPolicyConfig : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE SetEndpointVisibility(PCWSTR, INT) = 0;
 };
 
-struct AudioDev { std::wstring id, name; bool def = false; };
+struct AudioDev { std::wstring id, name; bool def = false; int kind = 2; };
+static std::vector<AudioDev> g_audioDeviceListCache;
+static ULONGLONG g_audioDeviceListCacheTick = 0;
 
-std::vector<AudioDev> ListAudioDevices() {
+static void InvalidateAudioDeviceListCache() {
+    g_audioDeviceListCacheTick = 0;
+}
+
+// Audio-Geraete werden in Menues haeufig erneut benoetigt. Die COM-Aufzaehlung
+// wird fuer 5 s wiederverwendet; explizite Umschaltaktionen koennen sie erzwingen.
+std::vector<AudioDev> ListAudioDevices(bool forceRefresh = false) {
+    const ULONGLONG now = GetTickCount64();
+    if (!forceRefresh && g_audioDeviceListCacheTick &&
+        now - g_audioDeviceListCacheTick < 5000)
+        return g_audioDeviceListCache;
+
     std::vector<AudioDev> out;
     if (!g_audioEnum) return out;
     std::wstring defId;
@@ -3135,8 +4470,10 @@ std::vector<AudioDev> ListAudioDevices() {
         def->Release();
     }
     IMMDeviceCollection* col = nullptr;
-    if (FAILED(g_audioEnum->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) || !col)
-        return out;
+    if (FAILED(g_audioEnum->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) || !col) {
+        g_audioDeviceListCacheTick = now;
+        return g_audioDeviceListCache;
+    }
     UINT n = 0;
     col->GetCount(&n);
     for (UINT i = 0; i < n; i++) {
@@ -3156,10 +4493,13 @@ std::vector<AudioDev> ListAudioDevices() {
         }
         if (ad.name.empty()) ad.name = L"Audiogerät";
         ad.def = !defId.empty() && ad.id == defId;
+        ad.kind = DeviceKind(d);
         out.push_back(ad);
         d->Release();
     }
     col->Release();
+    g_audioDeviceListCache = out;
+    g_audioDeviceListCacheTick = now;
     return out;
 }
 
@@ -3172,6 +4512,299 @@ void SetDefaultAudio(const std::wstring& id) {
         pc->SetDefaultEndpoint(id.c_str(), eCommunications);
         pc->Release();
     }
+    InvalidateAudioDeviceListCache();
+}
+
+// ---------- Ausgabegerät umschalten (Win+Alt+Leertaste) ----------
+// Auswahl der Geräte, zwischen denen umgeschaltet wird (leer = alle). Wird dauerhaft gespeichert.
+std::vector<std::wstring> g_cycleIds;
+bool g_hotkeyReg = false;
+#define HOTKEY_OUTPUT 1
+
+void LoadCycleIds() {
+    g_cycleIds.clear();
+    wchar_t buf[4096] = L"";
+    Wh_GetStringValue(L"cycleDevices", buf, 4096);
+    std::wstring s = buf, cur;
+    for (wchar_t ch : s + L"|") {
+        if (ch == L'|') {
+            if (!cur.empty()) g_cycleIds.push_back(cur);
+            cur.clear();
+        } else {
+            cur += ch;
+        }
+    }
+}
+
+void SaveCycleIds() {
+    std::wstring s;
+    for (size_t i = 0; i < g_cycleIds.size(); i++) s += (i ? L"|" : L"") + g_cycleIds[i];
+    Wh_SetStringValue(L"cycleDevices", s.c_str());
+}
+
+// Einmalig: bei der ersten Nutzung die aktuell vorhandenen Geräte als Auswahl speichern.
+// Danach gilt nur noch die gespeicherte Liste – neu hinzukommende Geräte sind NICHT automatisch ausgewählt.
+static void EnsureCycleInit() {
+    if (Wh_GetIntValue(L"cycleInit", 0)) return;
+    if (!g_audioEnum) return;  // später erneut versuchen
+    if (g_cycleIds.empty())
+        for (auto& d : ListAudioDevices(true)) g_cycleIds.push_back(d.id);
+    SaveCycleIds();
+    Wh_SetIntValue(L"cycleInit", 1);
+}
+
+bool CycleIncludes(const std::wstring& id) {
+    EnsureCycleInit();
+    return std::find(g_cycleIds.begin(), g_cycleIds.end(), id) != g_cycleIds.end();
+}
+
+void ToggleCycleDevice(const std::wstring& id) {
+    EnsureCycleInit();
+    auto it = std::find(g_cycleIds.begin(), g_cycleIds.end(), id);
+    if (it != g_cycleIds.end()) {
+        if (g_cycleIds.size() > 1) g_cycleIds.erase(it);  // mindestens ein Gerät bleibt ausgewählt
+    } else {
+        g_cycleIds.push_back(id);
+    }
+    SaveCycleIds();
+}
+
+
+
+// ---------- Umschalt-Anzeige (Symbol + Name des neuen Geräts) ----------
+static HWND g_osd = nullptr;
+static int g_osdKind = 2, g_osdIdx = 0, g_osdCount = 0, g_osdAlpha = 255;
+static UINT g_osdDpi = 96;
+static std::wstring g_osdName;
+
+void DrawTouchpadIcon(HDC dc, RECT r, COLORREF col, UINT dpi);
+static void OsdPaint(HWND h, HDC dc) {
+    RECT rc;
+    GetClientRect(h, &rc);
+    UINT dpi = g_osdDpi;
+    COLORREF bg = g_s.bg, fg = g_s.fg;
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+    HGDIOBJ ob = SelectObject(mem, bmp);
+    HBRUSH br = CreateSolidBrush(bg);
+    FillRect(mem, &rc, br);
+    DeleteObject(br);
+    HBRUSH bb = CreateSolidBrush(Blend(fg, bg, 22));
+    FrameRect(mem, &rc, bb);
+    DeleteObject(bb);
+    SetBkMode(mem, TRANSPARENT);
+
+    int cy = MulDiv(46, dpi, 96);
+    if (g_osdKind == 8) {  // touchpad
+        RECT ir{0, cy - MulDiv(30, dpi, 96), rc.right, cy + MulDiv(30, dpi, 96)};
+        DrawTouchpadIcon(mem, ir, fg, (UINT)(dpi * 22 / 10));
+    } else if (g_s.style == 1) {
+        float sc = dpi / 96.f * 2.2f;
+        float w = DevShapeW(g_osdKind) * sc;
+        DrawDevShape(mem, g_osdKind, (rc.right - w) / 2.f, (float)cy, sc, fg);
+    } else {
+        HFONT f = CreateIconFont(MulDiv(40, dpi, 96));
+        HGDIOBJ of = SelectObject(mem, f);
+        SetTextColor(mem, fg);
+        wchar_t gl[2] = {DevGlyph(g_osdKind), 0};
+        RECT ir{0, cy - MulDiv(30, dpi, 96), rc.right, cy + MulDiv(30, dpi, 96)};
+        DrawTextW(mem, gl, -1, &ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(mem, of);
+        DeleteObject(f);
+    }
+
+    HFONT tf = CreateFontW(-MulDiv(11, dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                           ANTIALIASED_QUALITY, 0, L"Segoe UI Variable Text");
+    HGDIOBJ ot = SelectObject(mem, tf);
+    SetTextColor(mem, fg);
+    int pad = MulDiv(16, dpi, 96);
+    RECT tr{pad, MulDiv(80, dpi, 96), rc.right - pad, MulDiv(104, dpi, 96)};
+    DrawTextW(mem, g_osdName.c_str(), -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(mem, ot);
+    DeleteObject(tf);
+
+    // ein Punkt pro Gerät der Umschalt-Liste, der aktuelle hervorgehoben
+    if (g_osdCount > 1) {
+        Gdiplus::Graphics g(mem);
+        SetupGraphics(g);
+        float d = 6.f * dpi / 96.f, gap = 8.f * dpi / 96.f;
+        float total = g_osdCount * d + (g_osdCount - 1) * gap;
+        float x0 = (rc.right - total) / 2.f, y0 = MulDiv(113, dpi, 96) - d / 2.f;
+        for (int i = 0; i < g_osdCount; i++) {
+            Gdiplus::SolidBrush b(GpCol(fg, i == g_osdIdx ? 255 : 80));
+            g.FillEllipse(&b, x0 + i * (d + gap), y0, d, d);
+        }
+    }
+    BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, ob);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
+LRESULT CALLBACK OsdProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        OsdPaint(h, dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == TIMER_OSD) {
+            KillTimer(h, TIMER_OSD);
+            SetTimer(h, TIMER_OSDFADE, 16, nullptr);
+        } else if (wp == TIMER_OSDFADE) {
+            g_osdAlpha -= 36;
+            if (g_osdAlpha <= 0) {
+                KillTimer(h, TIMER_OSDFADE);
+                ShowWindow(h, SW_HIDE);
+            } else {
+                SetLayeredWindowAttributes(h, 0, (BYTE)g_osdAlpha, LWA_ALPHA);
+            }
+        }
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void ShowOutputOsd(int kind, const std::wstring& name, int idx, int count) {
+    if (!g_hwnd || (!g_s.outputOsd && kind != 8)) return;
+    POINT pt;
+    GetCursorPos(&pt);
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(mon, &mi)) return;
+    HWND ref = g_hwnd;  // DPI des Monitors: Leiste auf diesem Monitor, sonst Steuerfenster
+    for (auto b : g_bars)
+        if (b->hwnd && MonitorFromWindow(b->hwnd, MONITOR_DEFAULTTONEAREST) == mon) { ref = b->hwnd; break; }
+    g_osdDpi = ScaledDpi(ref);
+    g_osdKind = kind;
+    g_osdName = name;
+    g_osdIdx = idx;
+    g_osdCount = count;
+    g_osdAlpha = 255;
+    if (!g_osd) {
+        g_osd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+                                kOsdClass, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr,
+                                (HINSTANCE)&__ImageBase, nullptr);
+        if (!g_osd) return;
+        DWORD corner = 2;  // DWMWCP_ROUND
+        DwmSetWindowAttribute(g_osd, 33, &corner, sizeof(corner));
+    }
+    KillTimer(g_osd, TIMER_OSD);
+    KillTimer(g_osd, TIMER_OSDFADE);
+    SetLayeredWindowAttributes(g_osd, 0, 255, LWA_ALPHA);
+    int w = MulDiv(260, g_osdDpi, 96), h = MulDiv(128, g_osdDpi, 96);
+    int x = (mi.rcWork.left + mi.rcWork.right - w) / 2;
+    int y = mi.rcWork.top + MulDiv(24, g_osdDpi, 96);
+    SetWindowPos(g_osd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_osd, nullptr, FALSE);
+    UpdateWindow(g_osd);
+    SetTimer(g_osd, TIMER_OSD, 1400, nullptr);
+}
+
+// Nächstes (ausgewähltes) Ausgabegerät aktivieren
+void CycleOutputDevice() {
+    auto all = ListAudioDevices(true);
+    std::vector<AudioDev> list;
+    for (auto& d : all)
+        if (CycleIncludes(d.id)) list.push_back(d);
+    if (list.empty()) return;  // nichts ausgewählt/angeschlossen → nichts umschalten
+    int cur = -1;
+    for (size_t i = 0; i < list.size(); i++)
+        if (list[i].def) cur = (int)i;
+    if (list.size() == 1 && cur == 0) return;
+    int next = cur < 0 ? 0 : (cur + 1) % (int)list.size();
+
+    SetDefaultAudio(list[next].id);
+    UpdateStatus();
+    RenderAll();
+    if (g_popup) PopupRefresh();
+    // Anzeige nur, wenn wirklich zwischen mehreren Geräten umgeschaltet wird
+    if (list.size() > 1) ShowOutputOsd(list[next].kind, list[next].name, next, (int)list.size());
+}
+
+// Win+Alt+Leertaste: RegisterHotKey scheitert stillschweigend, wenn das Kürzel schon belegt ist.
+// Deshalb zusätzlich ein Low-Level-Tastaturhook, der die Kombination sicher erkennt.
+#define WM_CYCLE_OUTPUT (WM_APP + 40)
+#define WM_TOUCHPAD_TOGGLE (WM_APP + 41)
+HHOOK g_kbHook = nullptr;
+
+static LRESULT CALLBACK OutputKeyHook(int code, WPARAM wp, LPARAM lp) {
+    // Space is swallowed from key-down through key-up. Letting the key-up through made players
+    // that toggle play/pause on Space key-up (browsers, many video players) resume playback.
+    static bool s_swallowSpace = false;
+    // Shift+T+P: hold Shift, press T and P together (either order). The second key is swallowed.
+    // Note: the first letter has already reached the active app by then.
+    static DWORD s_swallowTp = 0;
+    if (code == HC_ACTION && g_s.touchpadHotkey) {
+        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+        if (!(k->flags & LLKHF_INJECTED) && (k->vkCode == 'T' || k->vkCode == 'P')) {
+            bool down = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
+            bool up = (wp == WM_KEYUP || wp == WM_SYSKEYUP);
+            if (up && s_swallowTp == k->vkCode) {
+                s_swallowTp = 0;
+                return 1;
+            }
+            if (down && s_swallowTp == k->vkCode) return 1;  // auto-repeat
+            DWORD other = k->vkCode == 'T' ? 'P' : 'T';
+            if (down && !(k->flags & LLKHF_ALTDOWN) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
+                !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_LWIN) & 0x8000) &&
+                !(GetAsyncKeyState(VK_RWIN) & 0x8000) && (GetAsyncKeyState(other) & 0x8000)) {
+                s_swallowTp = k->vkCode;
+                if (g_hwnd) PostMessageW(g_hwnd, WM_TOUCHPAD_TOGGLE, 0, 0);
+                return 1;
+            }
+        }
+    }
+    if (code == HC_ACTION && g_s.outputHotkey) {
+        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+        if (!(k->flags & LLKHF_INJECTED) && k->vkCode == VK_SPACE) {
+            bool down = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
+            bool up = (wp == WM_KEYUP || wp == WM_SYSKEYUP);
+            if (up && s_swallowSpace) {
+                s_swallowSpace = false;
+                return 1;  // matching key-up of the swallowed Space
+            }
+            if (down && s_swallowSpace) return 1;  // auto-repeat: swallow, don't cycle again
+            if (down &&
+                (GetAsyncKeyState(VK_LWIN) & 0x8000 || GetAsyncKeyState(VK_RWIN) & 0x8000) &&
+                (k->flags & LLKHF_ALTDOWN)) {
+                s_swallowSpace = true;
+                if (g_hwnd) PostMessageW(g_hwnd, WM_CYCLE_OUTPUT, 0, 0);
+                // Dummy-Taste, damit weder Startmenü noch Fenster-Systemmenü/Alt-Menü ausgelöst werden
+                INPUT in[2] = {};
+                in[0].type = in[1].type = INPUT_KEYBOARD;
+                in[0].ki.wVk = in[1].ki.wVk = 0xFF;
+                in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+                SendInput(2, in, sizeof(INPUT));
+                return 1;  // Leertaste verschlucken
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+void SyncHotkey() {
+    if (!g_hwnd) return;
+    if (g_s.outputHotkey || g_s.touchpadHotkey) {
+        if (!g_kbHook)
+            g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, OutputKeyHook, (HINSTANCE)&__ImageBase, 0);
+        // Fallback, falls der Hook nicht installiert werden konnte
+        if (g_s.outputHotkey && !g_kbHook && !g_hotkeyReg)
+            g_hotkeyReg = RegisterHotKey(g_hwnd, HOTKEY_OUTPUT, MOD_WIN | MOD_ALT | MOD_NOREPEAT, VK_SPACE) != 0;
+    } else if (g_kbHook) {
+        UnhookWindowsHookEx(g_kbHook);
+        g_kbHook = nullptr;
+    }
+    if (!g_s.outputHotkey && g_hotkeyReg) { UnregisterHotKey(g_hwnd, HOTKEY_OUTPUT); g_hotkeyReg = false; }
 }
 
 // ---------- WLAN ----------
@@ -3242,6 +4875,266 @@ struct NID32 {
 };
 struct TRAYDATA32 { DWORD dwSignature; DWORD dwMessage; NID32 nid; };
 
+// ----------------------------------------------------------------------
+// Smooth tray icon scaling (adapted from the "Smooth Tray Icons" mod by
+// frankinyu_SKETCH).
+//
+// Apps hand the tray an icon that rarely matches the size drawn in the tray
+// menu (e.g. 32x32 for a 14x14 slot). DrawIconEx shrinks it with a coarse
+// filter and the result looks jagged. So the pixels of every tray icon are
+// kept, and the tray menu draws a copy scaled with a high-quality filter in
+// premultiplied alpha (no dark halos on transparent edges).
+// ----------------------------------------------------------------------
+struct TsPixels {
+    std::vector<BYTE> px;  // B, G, R, A (straight alpha), top-down
+    int w = 0, h = 0;
+    ULONGLONG hash = 0;
+};
+
+static float TsSinc(float x) {
+    if (std::fabs(x) < 1e-6f) return 1.0f;
+    float px = 3.14159265358979323846f * x;
+    return std::sin(px) / px;
+}
+
+static float TsKernel(float x, int filter) {
+    x = std::fabs(x);
+    switch (filter) {
+    case TF_LANCZOS3:
+        return x >= 3.0f ? 0.0f : TsSinc(x) * TsSinc(x / 3.0f);
+    case TF_LANCZOS2:
+        return x >= 2.0f ? 0.0f : TsSinc(x) * TsSinc(x / 2.0f);
+    case TF_MITCHELL: {  // Mitchell-Netravali, B = C = 1/3
+        const float B = 1.0f / 3.0f, C = 1.0f / 3.0f;
+        if (x < 1.0f)
+            return ((12.0f - 9.0f * B - 6.0f * C) * x * x * x +
+                    (-18.0f + 12.0f * B + 6.0f * C) * x * x + (6.0f - 2.0f * B)) / 6.0f;
+        if (x < 2.0f)
+            return ((-B - 6.0f * C) * x * x * x + (6.0f * B + 30.0f * C) * x * x +
+                    (-12.0f * B - 48.0f * C) * x + (8.0f * B + 24.0f * C)) / 6.0f;
+        return 0.0f;
+    }
+    case TF_AREA:
+        return x < 0.5f ? 1.0f : 0.0f;
+    }
+    return 0.0f;
+}
+
+static float TsRadius(int filter) {
+    switch (filter) {
+    case TF_LANCZOS3: return 3.0f;
+    case TF_LANCZOS2: return 2.0f;
+    case TF_MITCHELL: return 2.0f;
+    case TF_AREA:     return 0.5f;
+    }
+    return 3.0f;
+}
+
+struct TsTap { int idx; float weight; };
+
+static std::vector<std::vector<TsTap>> TsBuildTaps(int srcLen, int dstLen, int filter) {
+    std::vector<std::vector<TsTap>> all(dstLen);
+    const float scale = (float)srcLen / (float)dstLen;
+    const float fscale = scale > 1.0f ? scale : 1.0f;
+    const float radius = TsRadius(filter) * fscale;
+    auto clampI = [](int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); };
+    for (int dst = 0; dst < dstLen; ++dst) {
+        const float center = ((float)dst + 0.5f) * scale - 0.5f;
+        const int left = (int)std::floor(center - radius);
+        const int right = (int)std::ceil(center + radius);
+        std::vector<TsTap> taps;
+        float sum = 0.0f;
+        for (int s = left; s <= right; ++s) {
+            float w = TsKernel(((float)s - center) / fscale, filter);
+            if (w != 0.0f) {
+                taps.push_back(TsTap{clampI(s, 0, srcLen - 1), w});
+                sum += w;
+            }
+        }
+        if (std::fabs(sum) > 1e-6f) {
+            for (auto& t : taps) t.weight /= sum;
+        } else {
+            taps.clear();
+            taps.push_back(TsTap{clampI((int)std::lround(center), 0, srcLen - 1), 1.0f});
+        }
+        all[dst] = std::move(taps);
+    }
+    return all;
+}
+
+// Scales straight-alpha BGRA to dstW x dstH. Returns PREMULTIPLIED BGRA, which is
+// what GdiAlphaBlend (AC_SRC_ALPHA) expects.
+static std::vector<BYTE> TsResamplePremul(const TsPixels& src, int dstW, int dstH, int filter) {
+    const int srcW = src.w, srcH = src.h;
+    std::vector<float> pm((size_t)srcW * srcH * 4);
+    for (size_t i = 0; i < src.px.size(); i += 4) {
+        float a = src.px[i + 3] / 255.0f;
+        pm[i + 0] = (src.px[i + 0] / 255.0f) * a;
+        pm[i + 1] = (src.px[i + 1] / 255.0f) * a;
+        pm[i + 2] = (src.px[i + 2] / 255.0f) * a;
+        pm[i + 3] = a;
+    }
+    auto store = [](BYTE* o, float b, float g, float r, float a) {
+        a = a < 0.0f ? 0.0f : (a > 1.0f ? 1.0f : a);
+        b = b < 0.0f ? 0.0f : (b > a ? a : b);  // premultiplied: colour <= alpha (tames ringing)
+        g = g < 0.0f ? 0.0f : (g > a ? a : g);
+        r = r < 0.0f ? 0.0f : (r > a ? a : r);
+        o[0] = (BYTE)std::lround(b * 255.0f);
+        o[1] = (BYTE)std::lround(g * 255.0f);
+        o[2] = (BYTE)std::lround(r * 255.0f);
+        o[3] = (BYTE)std::lround(a * 255.0f);
+    };
+
+    std::vector<BYTE> out((size_t)dstW * dstH * 4);
+    if (srcW == dstW && srcH == dstH) {  // same size: only premultiply
+        for (size_t i = 0; i < pm.size(); i += 4) store(&out[i], pm[i], pm[i + 1], pm[i + 2], pm[i + 3]);
+        return out;
+    }
+
+    // horizontal pass (srcW -> dstW)
+    auto hTaps = TsBuildTaps(srcW, dstW, filter);
+    std::vector<float> tmp((size_t)dstW * srcH * 4, 0.0f);
+    for (int y = 0; y < srcH; ++y) {
+        const float* sr = &pm[(size_t)y * srcW * 4];
+        float* dr = &tmp[(size_t)y * dstW * 4];
+        for (int x = 0; x < dstW; ++x) {
+            float b = 0, g = 0, r = 0, a = 0;
+            for (const auto& t : hTaps[x]) {
+                const float* p = &sr[(size_t)t.idx * 4];
+                b += p[0] * t.weight; g += p[1] * t.weight; r += p[2] * t.weight; a += p[3] * t.weight;
+            }
+            dr[x * 4 + 0] = b; dr[x * 4 + 1] = g; dr[x * 4 + 2] = r; dr[x * 4 + 3] = a;
+        }
+    }
+    // vertical pass (srcH -> dstH)
+    auto vTaps = TsBuildTaps(srcH, dstH, filter);
+    for (int y = 0; y < dstH; ++y) {
+        for (int x = 0; x < dstW; ++x) {
+            float b = 0, g = 0, r = 0, a = 0;
+            for (const auto& t : vTaps[y]) {
+                const float* p = &tmp[((size_t)t.idx * dstW + x) * 4];
+                b += p[0] * t.weight; g += p[1] * t.weight; r += p[2] * t.weight; a += p[3] * t.weight;
+            }
+            store(&out[((size_t)y * dstW + x) * 4], b, g, r, a);
+        }
+    }
+    return out;
+}
+
+static ULONGLONG TsHash(const std::vector<BYTE>& px) {
+    ULONGLONG h = 14695981039346656037ULL;
+    for (BYTE b : px) { h ^= b; h *= 1099511628211ULL; }
+    return h;
+}
+
+// Reads the pixels of an icon as straight-alpha BGRA. Classic icons without an alpha
+// channel get their alpha from the AND mask.
+static bool TsExtract(HICON hIcon, TsPixels& out) {
+    out = TsPixels{};
+    if (!hIcon) return false;
+    ICONINFO ii{};
+    if (!GetIconInfo(hIcon, &ii)) return false;
+
+    bool ok = false;
+    BITMAP bm{};
+    if (ii.hbmColor && GetObjectW(ii.hbmColor, sizeof(bm), &bm) > 0 &&
+        bm.bmWidth > 0 && bm.bmHeight > 0 && bm.bmWidth <= 1024 && bm.bmHeight <= 1024) {
+        HDC hdc = GetDC(nullptr);
+        if (hdc) {
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = bm.bmWidth;
+            bmi.bmiHeader.biHeight = -bm.bmHeight;  // top-down
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            std::vector<BYTE> px((size_t)bm.bmWidth * bm.bmHeight * 4);
+            if (GetDIBits(hdc, ii.hbmColor, 0, bm.bmHeight, px.data(), &bmi, DIB_RGB_COLORS)) {
+                bool hasAlpha = false;
+                for (size_t i = 3; i < px.size(); i += 4)
+                    if (px[i]) { hasAlpha = true; break; }
+                if (!hasAlpha) {
+                    bool maskOk = false;
+                    if (ii.hbmMask) {
+                        std::vector<BYTE> mk(px.size());
+                        BITMAPINFO mbi = bmi;
+                        if (GetDIBits(hdc, ii.hbmMask, 0, bm.bmHeight, mk.data(), &mbi, DIB_RGB_COLORS)) {
+                            for (size_t i = 0; i < px.size(); i += 4)
+                                px[i + 3] = (mk[i] == 0) ? 255 : 0;  // AND mask: 0 = opaque
+                            maskOk = true;
+                        }
+                    }
+                    if (!maskOk)
+                        for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+                }
+                out.w = bm.bmWidth;
+                out.h = bm.bmHeight;
+                out.hash = TsHash(px);
+                out.px = std::move(px);
+                ok = true;
+            }
+            ReleaseDC(nullptr, hdc);
+        }
+    }
+    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+    return ok;
+}
+
+// Small LRU cache of scaled icons (premultiplied DIB sections), so hovering over the
+// tray menu doesn't rescale every icon again for every repaint.
+struct TsCacheEntry { ULONGLONG hash; int w, h, filter; HBITMAP bmp; };
+static std::vector<TsCacheEntry> g_tsCache;  // front = most recently used
+static SRWLOCK g_tsLock = SRWLOCK_INIT;
+
+static void TsClearCache() {
+    AcquireSRWLockExclusive(&g_tsLock);
+    for (auto& e : g_tsCache)
+        if (e.bmp) DeleteObject(e.bmp);
+    g_tsCache.clear();
+    ReleaseSRWLockExclusive(&g_tsLock);
+}
+
+static HBITMAP TsGetBitmap(const TsPixels& src, int dstW, int dstH, int filter) {
+    HBITMAP result = nullptr;
+    AcquireSRWLockExclusive(&g_tsLock);
+    for (size_t i = 0; i < g_tsCache.size(); i++) {
+        const TsCacheEntry& e = g_tsCache[i];
+        if (e.hash == src.hash && e.w == dstW && e.h == dstH && e.filter == filter) {
+            TsCacheEntry hit = e;
+            g_tsCache.erase(g_tsCache.begin() + i);
+            g_tsCache.insert(g_tsCache.begin(), hit);
+            result = hit.bmp;
+            break;
+        }
+    }
+    if (!result) {
+        std::vector<BYTE> pm = TsResamplePremul(src, dstW, dstH, filter);
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = dstW;
+        bi.bmiHeader.biHeight = -dstH;  // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (bmp && bits) {
+            memcpy(bits, pm.data(), pm.size());
+            g_tsCache.insert(g_tsCache.begin(), TsCacheEntry{src.hash, dstW, dstH, filter, bmp});
+            if (g_tsCache.size() > 64) {
+                if (g_tsCache.back().bmp) DeleteObject(g_tsCache.back().bmp);
+                g_tsCache.pop_back();
+            }
+            result = bmp;
+        } else if (bmp) {
+            DeleteObject(bmp);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_tsLock);
+    return result;
+}
+
 struct TrayIcon {
     HWND hwnd = nullptr;
     UINT uID = 0;
@@ -3250,8 +5143,10 @@ struct TrayIcon {
     UINT cbMsg = 0;
     UINT version = 0;
     HICON icon = nullptr;
+    TsPixels pix;  // pixels of `icon`, for smooth scaling in the tray menu
     std::wstring tip;
     bool hidden = false;
+    bool xiaomi = false;  // Xiaomi tray icon is excluded from the custom tray menu
 };
 
 struct TrayRef { HWND hwnd; UINT uID; UINT cbMsg; UINT version; };
@@ -3273,6 +5168,33 @@ static int FindTrayIdx(HWND hw, UINT id, bool hasGuid, const GUID& g) {
     return -1;
 }
 
+// Match Xiaomi branding in tooltip text or the tray owner's executable path.
+static bool ContainsXiaomiIdentifier(std::wstring value) {
+    for (auto& c : value) c = (wchar_t)towlower(c);
+    static const wchar_t* kXiaomiTerms[] = {
+        L"xiaomi", L"xiaomilink", L"mishare", L"mi share",
+        L"miassistant", L"mi assistant", L"miconnect", L"mi connect"
+    };
+    for (const wchar_t* term : kXiaomiTerms)
+        if (value.find(term) != std::wstring::npos) return true;
+    return false;
+}
+
+static bool IsXiaomiTrayOwner(HWND hwnd) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid) return false;
+
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+
+    wchar_t path[32768] = {};
+    DWORD length = (DWORD)(sizeof(path) / sizeof(path[0]));
+    BOOL ok = QueryFullProcessImageNameW(process, 0, path, &length);
+    CloseHandle(process);
+    return ok && ContainsXiaomiIdentifier(std::wstring(path, length));
+}
+
 void HandleTrayData(const BYTE* data, DWORD cb) {
     const DWORD hdr = (DWORD)offsetof(TRAYDATA32, nid);
     if (cb < hdr + offsetof(NID32, szTip)) return;
@@ -3283,6 +5205,18 @@ void HandleTrayData(const BYTE* data, DWORD cb) {
     HWND hw = (HWND)(UINT_PTR)n.hWnd;
     bool hasGuid = (n.uFlags & NIF_GUID) && has(offsetof(NID32, guidItem), sizeof(GUID));
     GUID g = hasGuid ? n.guidItem : GUID{};
+    // Check the owner only on NIM_ADD, then cache the result to avoid process
+    // lookups every time the tray menu is redrawn or the icon is refreshed.
+    const bool xiaomiOwner = d->dwMessage == NIM_ADD && IsXiaomiTrayOwner(hw);
+
+    // Copy the icon and read its pixels before taking the lock. The sender is blocked
+    // in SendMessage while this hook runs, so its handle is still valid here.
+    HICON newIcon = nullptr;
+    TsPixels newPix;
+    if ((d->dwMessage == NIM_ADD || d->dwMessage == NIM_MODIFY) && (n.uFlags & NIF_ICON) && n.hIcon) {
+        newIcon = CopyIcon((HICON)(UINT_PTR)n.hIcon);
+        if (newIcon) TsExtract(newIcon, newPix);
+    }
 
     AcquireSRWLockExclusive(&g_trayLock);
     int idx = FindTrayIdx(hw, n.uID, hasGuid, g);
@@ -3294,17 +5228,26 @@ void HandleTrayData(const BYTE* data, DWORD cb) {
             idx = (int)g_tray.size() - 1;
         }
         TrayIcon& t = g_tray[idx];
+        if (xiaomiOwner) t.xiaomi = true;
         if (hw) t.hwnd = hw;
         t.uID = n.uID;
         if (hasGuid) { t.hasGuid = true; t.guid = g; }
         if (n.uFlags & NIF_MESSAGE) t.cbMsg = n.uCallbackMessage;
         if (n.uFlags & NIF_ICON) {
-            HICON c = n.hIcon ? CopyIcon((HICON)(UINT_PTR)n.hIcon) : nullptr;
-            if (t.icon) DestroyIcon(t.icon);
-            t.icon = c;
+            // Keep the last good icon if this refresh cannot copy the new handle.
+            // Destroying t.icon unconditionally here made tray icons (e.g. SoundID)
+            // disappear whenever CopyIcon failed during an update.
+            if (newIcon) {
+                if (t.icon) DestroyIcon(t.icon);
+                t.icon = newIcon;
+                t.pix = std::move(newPix);  // empty if the pixels could not be read -> plain DrawIconEx
+                newIcon = nullptr;
+            }
         }
-        if ((n.uFlags & NIF_TIP) && has(offsetof(NID32, szTip), sizeof(n.szTip)))
+        if ((n.uFlags & NIF_TIP) && has(offsetof(NID32, szTip), sizeof(n.szTip))) {
             t.tip.assign(n.szTip, wcsnlen(n.szTip, 128));
+            if (ContainsXiaomiIdentifier(t.tip)) t.xiaomi = true;
+        }
         if ((n.uFlags & NIF_STATE) && has(offsetof(NID32, dwStateMask), sizeof(DWORD)) &&
             (n.dwStateMask & NIS_HIDDEN))
             t.hidden = (n.dwState & NIS_HIDDEN) != 0;
@@ -3322,6 +5265,7 @@ void HandleTrayData(const BYTE* data, DWORD cb) {
         break;
     }
     ReleaseSRWLockExclusive(&g_trayLock);
+    if (newIcon) DestroyIcon(newIcon);  // not consumed (should not happen)
 }
 
 LRESULT CALLBACK TrayCallWndProc(int code, WPARAM wp, LPARAM lp) {
@@ -3356,12 +5300,39 @@ void RemoveTrayHook() {
         if (t.icon) DestroyIcon(t.icon);
     g_tray.clear();
     ReleaseSRWLockExclusive(&g_trayLock);
+    TsClearCache();
 }
 
 // nur unter (Shared-)Lock aufrufen
+// Windows-eigene Akku-/Lautsprecher-Symbole (Tooltip "Akku: 85 %", "Lautsprecher (…): 40 %") –
+// die Leiste hat dafür schon eigene Module
+static bool IsBatteryTrayIcon(const TrayIcon& t) {
+    std::wstring tip = t.tip;
+    for (auto& c : tip) c = (wchar_t)towlower(c);
+    static const wchar_t* kHide[] = {L"akku", L"battery", L"lautsprecher", L"speaker", L"lautstärke",
+                                     L"volume", L"kopfhörer", L"headphone"};
+    for (const wchar_t* k : kHide)
+        if (tip.find(k) != std::wstring::npos) return true;
+    return false;
+}
+
+static bool IsXiaomiTrayIcon(const TrayIcon& t) {
+    return t.xiaomi || ContainsXiaomiIdentifier(t.tip);
+}
+
+// Hide the device/status icon whose tooltip looks like "Music (USB): 18%".
+// Match the stable device label rather than the changing battery percentage.
+static bool IsMusicUsbTrayIcon(const TrayIcon& t) {
+    std::wstring tip = t.tip;
+    for (auto& c : tip) c = (wchar_t)towlower(c);
+    return tip.find(L"music (usb)") != std::wstring::npos;
+}
+
 void VisibleTray(std::vector<const TrayIcon*>& out) {
     for (auto& t : g_tray)
-        if (t.icon && !t.hidden && t.hwnd && IsWindow(t.hwnd)) out.push_back(&t);
+        if (t.icon && !t.hidden && t.hwnd && IsWindow(t.hwnd) &&
+            !IsBatteryTrayIcon(t) && !IsXiaomiTrayIcon(t) && !IsMusicUsbTrayIcon(t))
+            out.push_back(&t);
 }
 
 int VisibleTrayCount() {
@@ -3433,7 +5404,16 @@ bool g_barTracking = false;
 ULONGLONG g_outsideSince = 0;
 HWND g_lastFg = nullptr;
 
-struct PopColors { COLORREF bg, fg, dim, faint, sep, accent, hover, onHover; bool dark, hoverOn; };
+struct PopColors { COLORREF bg, fg, dim, faint, sep, accent, hover, onHover; bool dark, hoverOn, solid; };
+
+bool PopCards();  // weiter unten definiert
+
+// Hover-Farbe der flachen macOS-Menüs: Windows-Akzent, eigene Farbe oder macOS-Blau
+COLORREF MacHoverColor() {
+    if (g_s.highlightMode == 0) return HighlightColor();
+    if (g_s.highlightMode == 1 && g_s.highlightColor != RGB(0, 0, 0)) return g_s.highlightColor;
+    return RGB(10, 96, 255);
+}
 
 PopColors GetPopColors() {
     PopColors c;
@@ -3449,6 +5429,12 @@ PopColors GetPopColors() {
     c.hoverOn = HighlightOn();
     c.hover = c.accent;
     c.onHover = TextOn(Blend(c.hover, c.bg, g_s.highlightOpacity));
+    // macOS-Stil, flaches Menü: deckende, abgerundete Hervorhebung mit weißer Schrift
+    c.solid = g_s.style == 1 && !PopCards();
+    if (c.solid && c.hoverOn) {
+        c.hover = MacHoverColor();
+        c.onHover = RGB(255, 255, 255);
+    }
     return c;
 }
 
@@ -3501,13 +5487,17 @@ Row Bar(const std::wstring& t, const std::wstring& v, float value, COLORREF col 
 }
 
 // Kachel-/Karten-Design für alle Stile außer Windows 11
-bool PopCards() { return g_s.style != 0; }
+// macOS-Stil: die meisten Menüs sind flach (ohne Karten); Kontrollzentrum und Uhr behalten die Karten
+bool PopFlatAct(Action a) { return a != ACT_NONE && a != ACT_CONTROL && a != ACT_CLOCK; }
+bool PopCards() { return g_s.style != 0 && !(g_s.style == 1 && PopFlatAct(g_popupAct)); }
+bool PopFlatMac() { return g_s.style == 1 && !PopCards(); }
+int PopRadDip() { return PopCards() ? 16 : (g_s.style == 1 ? 10 : 8); }
 
 int RowH(const Row& r) {
     switch (r.type) {
-    case ROW_HEADER: return 26;
-    case ROW_ITEM:   return 28;
-    case ROW_SEP:    return PopCards() ? 6 : 9;
+    case ROW_HEADER: return PopFlatMac() ? 24 : 26;
+    case ROW_ITEM:   return PopFlatMac() ? 24 : 28;
+    case ROW_SEP:    return PopCards() ? 6 : (PopFlatMac() ? 11 : 9);
     case ROW_SLIDER: return 34;
     case ROW_BAR:    return r.text.empty() ? 18 : 38;
     case ROW_INFO:   return 24;
@@ -3663,6 +5653,32 @@ Row CalendarRow() {
     return r;
 }
 
+// Draws a tray icon smoothly scaled to `ico` px, centred in a cell at (cx, cy). Returns false if
+// the plain DrawIconEx fallback should be used (filter off, or the pixels could not be read).
+static bool TsDrawIcon(HDC dc, int cx, int cy, int cell, int ico, const TrayIcon& t) {
+    const int filter = g_s.trayFilter;
+    if (filter < 0 || filter >= TF_OFF || t.pix.px.empty() || t.pix.w <= 0 || t.pix.h <= 0 || ico <= 0)
+        return false;
+    int dw = ico, dh = ico;
+    if (t.pix.w != t.pix.h) {  // keep the aspect ratio of non-square icons
+        const float sc = (float)ico / (float)(t.pix.w > t.pix.h ? t.pix.w : t.pix.h);
+        dw = (int)std::lround(t.pix.w * sc);
+        dh = (int)std::lround(t.pix.h * sc);
+        if (dw < 1) dw = 1;
+        if (dh < 1) dh = 1;
+    }
+    HBITMAP bmp = TsGetBitmap(t.pix, dw, dh, filter);
+    if (!bmp) return false;
+    HDC src = CreateCompatibleDC(dc);
+    if (!src) return false;
+    HGDIOBJ old = SelectObject(src, bmp);
+    BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    BOOL ok = GdiAlphaBlend(dc, cx + (cell - dw) / 2, cy + (cell - dh) / 2, dw, dh, src, 0, 0, dw, dh, bf);
+    SelectObject(src, old);
+    DeleteDC(src);
+    return ok != FALSE;
+}
+
 // ---------- Tray-Raster ----------
 void PaintTray(HDC dc, RECT rc, POINT ms, bool in, int cols) {
     UINT dpi = ScaledDpi(g_popup);
@@ -3682,8 +5698,9 @@ void PaintTray(HDC dc, RECT rc, POINT ms, bool in, int cols) {
             if (c.hoverOn) HiFill(cr, S(8));
             if (!vis[i]->tip.empty()) tip = vis[i]->tip;
         }
-        DrawIconEx(dc, cx + (cell - ico) / 2, cy + (cell - ico) / 2, vis[i]->icon, ico, ico, 0,
-                   nullptr, DI_NORMAL);
+        if (!TsDrawIcon(dc, cx, cy, cell, ico, *vis[i]))
+            DrawIconEx(dc, cx + (cell - ico) / 2, cy + (cell - ico) / 2, vis[i]->icon, ico, ico, 0,
+                       nullptr, DI_NORMAL);
     }
     ReleaseSRWLockShared(&g_trayLock);
 
@@ -3792,7 +5809,7 @@ void BuildAppMenu(std::vector<Row>& rows) {
     std::wstring name = g_appName;
     Row k = Item(L"Sofort beenden…", [pid, name] {
         wchar_t q[512];
-        swprintf(q, 512, T(L"„%s“ sofort beenden?\nNicht gespeicherte Daten gehen verloren."), name.c_str());
+        swprintf(q, 512, T(L"%s sofort beenden?\nNicht gespeicherte Daten gehen verloren."), name.c_str());
         if (!Confirm(q,
                      L"Sofort beenden"))
             return;
@@ -3822,8 +5839,6 @@ void BuildClockMenu(std::vector<Row>& rows) {
 void BuildBatteryMenu(std::vector<Row>& rows) {
     g_popupW = 280;
     rows.push_back(Header(L"Akku"));
-    SYSTEM_POWER_STATUS sps{};
-    GetSystemPowerStatus(&sps);
     if (!g_st.hasBattery) {
         rows.push_back(Info(L"Kein Akku gefunden", L""));
     } else {
@@ -3869,9 +5884,9 @@ void BuildVolumeMenu(std::vector<Row>& rows) {
     if (!devs.empty()) {
         rows.push_back(Sep());
         rows.push_back(Header(L"Ausgabegerät"));
-        for (auto& d : devs) {
+        for (const auto& d : devs) {
             std::wstring id = d.id;
-            Row r = Item(d.name, [id] { SetDefaultAudio(id); UpdateStatus(); }, 0xE7F5);
+            Row r = Item(d.name, [id] { SetDefaultAudio(id); UpdateStatus(); }, DevGlyph(d.kind));
             r.checked = d.def;
             r.keepOpen = true;
             rows.push_back(r);
@@ -3879,6 +5894,35 @@ void BuildVolumeMenu(std::vector<Row>& rows) {
     }
     rows.push_back(Sep());
     rows.push_back(Item(L"Lautstärkemixer…", [] { OpenUri(L"ms-settings:apps-volume"); }, 0xE767));
+    rows.push_back(Item(L"Soundeinstellungen…", [] { OpenUri(L"ms-settings:sound"); }, 0xE713));
+}
+
+// Menü des Ausgabegerät-Symbols: Gerät direkt wechseln + Auswahl für Win+Alt+Leertaste
+void BuildOutputMenu(std::vector<Row>& rows) {
+    g_popupW = 320;
+    rows.push_back(Header(L"Ausgabegerät"));
+    auto devs = ListAudioDevices();
+    if (devs.empty()) {
+        rows.push_back(Info(L"Kein Ausgabegerät", L""));
+    } else {
+        for (auto& d : devs) {
+            std::wstring id = d.id;
+            Row r = Item(d.name, [id] { SetDefaultAudio(id); UpdateStatus(); }, DevGlyph(d.kind));
+            r.checked = d.def;
+            r.keepOpen = true;
+            rows.push_back(r);
+        }
+        rows.push_back(Sep());
+        rows.push_back(Header(L"Umschalten mit Win+Alt+Leertaste"));
+        for (auto& d : devs) {
+            std::wstring id = d.id;
+            Row r = Item(d.name, [id] { ToggleCycleDevice(id); }, 0xE739);  // leeres Kästchen = nicht ausgewählt
+            r.checked = CycleIncludes(d.id);
+            r.keepOpen = true;
+            rows.push_back(r);
+        }
+    }
+    rows.push_back(Sep());
     rows.push_back(Item(L"Soundeinstellungen…", [] { OpenUri(L"ms-settings:sound"); }, 0xE713));
 }
 
@@ -4000,37 +6044,29 @@ void BuildSystemMenu(std::vector<Row>& rows) {
     rows.push_back(Header(L"System"));
     rows.push_back(Bar(L"CPU", std::to_wstring(g_st.cpu) + L" %", g_st.cpu / 100.f,
                        g_st.cpu >= 90 ? RGB(255, 69, 58) : CLR_INVALID));
-    MEMORYSTATUSEX ms{sizeof(ms)};
-    GlobalMemoryStatusEx(&ms);
+    const ULONGLONG ramUsed = g_st.ramTotal >= g_st.ramAvailable
+                                  ? g_st.ramTotal - g_st.ramAvailable : 0;
     rows.push_back(Bar(L"Arbeitsspeicher",
-                       FmtSize(ms.ullTotalPhys - ms.ullAvailPhys) + T(L" von ") + FmtSize(ms.ullTotalPhys),
-                       ms.dwMemoryLoad / 100.f, ms.dwMemoryLoad >= 90 ? RGB(255, 69, 58) : CLR_INVALID));
+                       FmtSize(ramUsed) + T(L" von ") + FmtSize(g_st.ramTotal),
+                       g_st.ram / 100.f, g_st.ram >= 90 ? RGB(255, 69, 58) : CLR_INVALID));
     rows.push_back(Info(L"Netzwerk", L"↓ " + FmtRate(g_st.down) + L"    ↑ " + FmtRate(g_st.up)));
     rows.push_back(Info(L"Laufzeit", FmtUptime()));
     rows.push_back(Sep());
     rows.push_back(Header(L"Laufwerke"));
 
-    DWORD oldMode = 0;
-    SetThreadErrorMode(SEM_FAILCRITICALERRORS, &oldMode);
-    wchar_t drives[256] = L"";
-    GetLogicalDriveStringsW(255, drives);
-    for (wchar_t* d = drives; *d; d += wcslen(d) + 1) {
-        UINT t = GetDriveTypeW(d);
-        if (t != DRIVE_FIXED && t != DRIVE_REMOVABLE) continue;
-        ULARGE_INTEGER fr{}, tot{};
-        if (!GetDiskFreeSpaceExW(d, &fr, &tot, nullptr) || !tot.QuadPart) continue;
-        wchar_t label[MAX_PATH] = L"";
-        GetVolumeInformationW(d, label, MAX_PATH, nullptr, nullptr, nullptr, nullptr, 0);
-        std::wstring root = d;
-        std::wstring name = root.substr(0, 2);
-        if (label[0]) name += std::wstring(L"  ") + label;
-        float used = 1.f - (float)((double)fr.QuadPart / (double)tot.QuadPart);
-        Row r = Bar(name, FmtSize(fr.QuadPart) + T(L" frei von ") + FmtSize(tot.QuadPart), used,
+    // Laufwerksinformationen kommen aus dem 10-s-Status-Poller; beim Oeffnen
+    // oder Aktualisieren des Menues werden keine Datentraeger synchron abgefragt.
+    for (const auto& drive : g_systemDrives) {
+        if (!drive.totalBytes) continue;
+        const float used = 1.f - static_cast<float>(
+            static_cast<double>(drive.freeBytes) / static_cast<double>(drive.totalBytes));
+        Row r = Bar(drive.name,
+                    FmtSize(drive.freeBytes) + T(L" frei von ") + FmtSize(drive.totalBytes), used,
                     used > 0.9f ? RGB(255, 69, 58) : CLR_INVALID);
+        const std::wstring root = drive.root;
         r.onClick = [root] { ShellExecuteW(nullptr, L"open", root.c_str(), nullptr, nullptr, SW_SHOWNORMAL); };
         rows.push_back(r);
     }
-    SetThreadErrorMode(oldMode, nullptr);
 
     rows.push_back(Sep());
     rows.push_back(Item(L"Task-Manager", [] { Run(L"taskmgr.exe"); }, 0xE9D9, L"Strg+Umschalt+Esc"));
@@ -4061,6 +6097,448 @@ void BuildTrayMenu(std::vector<Row>& rows) {
     rows.push_back(Item(L"Taskleisten-Einstellungen…", [] { OpenUri(L"ms-settings:taskbar"); }, 0xE713));
 }
 
+// ---------- Medien-Sitzung + Funkgeräte (WinRT-Arbeitsthread) ----------
+struct MediaNow {
+    bool has = false, playing = false;
+    std::wstring title, artist;
+    std::vector<BYTE> art;  // Rohdaten des Covers (PNG/JPG …)
+    int serial = 0;         // wird bei jedem neuen Cover erhöht
+};
+MediaNow g_media;
+SRWLOCK g_mediaLock = SRWLOCK_INIT;
+struct SrwLock {
+    SRWLOCK* l;
+    explicit SrwLock(SRWLOCK& x) : l(&x) { AcquireSRWLockExclusive(l); }
+    ~SrwLock() { ReleaseSRWLockExclusive(l); }
+};
+struct SrwSharedLock {
+    SRWLOCK* l;
+    explicit SrwSharedLock(SRWLOCK& x) : l(&x) { AcquireSRWLockShared(l); }
+    ~SrwSharedLock() { ReleaseSRWLockShared(l); }
+};
+HANDLE g_wrEvent = nullptr;
+HANDLE g_wrThread = nullptr;
+volatile LONG g_radioReq = 0;    // 1 = WLAN aus, 2 = WLAN an, 3 = BT aus, 4 = BT an
+volatile LONG g_btState = -1;    // per WinRT: 1 = an, 0 = aus, -1 = unbekannt
+volatile LONG g_wifiWrState = -1;
+
+#ifdef TMB_WINRT
+namespace wmc = winrt::Windows::Media::Control;
+namespace wrd = winrt::Windows::Devices::Radios;
+namespace wss = winrt::Windows::Storage::Streams;
+
+static void RadioSetState(wrd::RadioKind kind, bool on) {
+    auto access = wrd::Radio::RequestAccessAsync().get();
+    if (access != wrd::RadioAccessStatus::Allowed) return;
+    auto radios = wrd::Radio::GetRadiosAsync().get();
+    for (auto const& r : radios)
+        if (r.Kind() == kind) r.SetStateAsync(on ? wrd::RadioState::On : wrd::RadioState::Off).get();
+}
+
+static void RadioPoll() {
+    auto radios = wrd::Radio::GetRadiosAsync().get();
+    LONG bt = -1, wf = -1;
+    for (auto const& r : radios) {
+        LONG on = r.State() == wrd::RadioState::On ? 1 : 0;
+        if (r.Kind() == wrd::RadioKind::Bluetooth) bt = (bt == 1 || on == 1) ? 1 : 0;
+        if (r.Kind() == wrd::RadioKind::WiFi) wf = (wf == 1 || on == 1) ? 1 : 0;
+    }
+    InterlockedExchange(&g_btState, bt);
+    InterlockedExchange(&g_wifiWrState, wf);
+}
+
+DWORD WINAPI WinrtThread(LPVOID) {
+    try { winrt::init_apartment(winrt::apartment_type::multi_threaded); } catch (...) { return 0; }
+    wmc::GlobalSystemMediaTransportControlsSessionManager mgr{nullptr};
+    std::wstring curKey;
+    bool haveArt = false;
+    int attempts = 0;
+    HANDLE hs[2] = {g_stop, g_wrEvent};
+    for (;;) {
+        DWORD w = WaitForMultipleObjects(2, hs, FALSE, 1500);
+        if (w == WAIT_OBJECT_0) break;
+        if (w == WAIT_OBJECT_0 + 1) {
+            LONG req = InterlockedExchange(&g_radioReq, 0);
+            if (req >= 1 && req <= 4) {
+                try { RadioSetState(req <= 2 ? wrd::RadioKind::WiFi : wrd::RadioKind::Bluetooth, (req % 2) == 0); }
+                catch (...) {}
+            }
+        }
+        try { RadioPoll(); } catch (...) {}
+        try {
+            if (!mgr) mgr = wmc::GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+            auto ses = mgr.GetCurrentSession();
+            if (!ses) {
+                SrwLock lk(g_mediaLock);
+                if (g_media.has || !g_media.art.empty()) g_media.serial++;
+                g_media.has = false;
+                g_media.playing = false;
+                g_media.title.clear();
+                g_media.artist.clear();
+                g_media.art.clear();
+                curKey.clear();
+                haveArt = false;
+                continue;
+            }
+            auto props = ses.TryGetMediaPropertiesAsync().get();
+            std::wstring title = props.Title().c_str(), artist = props.Artist().c_str();
+            bool playing = ses.GetPlaybackInfo().PlaybackStatus() ==
+                           wmc::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+            std::wstring key = title + L"\x1f" + artist;
+            bool keyChanged = key != curKey;
+            if (keyChanged) { curKey = key; haveArt = false; attempts = 0; }
+            std::vector<BYTE> art;
+            bool gotArt = false;
+            if (!haveArt && attempts < 4) {  // Cover ist direkt nach dem Titelwechsel oft noch nicht da → mehrmals versuchen
+                attempts++;
+                auto ref = props.Thumbnail();
+                if (ref) {
+                    auto stream = ref.OpenReadAsync().get();
+                    uint64_t size = stream.Size();
+                    if (size > 0 && size < 8ull * 1024 * 1024) {
+                        wss::DataReader rd(stream);
+                        rd.LoadAsync((uint32_t)size).get();
+                        art.resize((size_t)size);
+                        rd.ReadBytes(winrt::array_view<uint8_t>(art));
+                        rd.DetachStream();
+                        gotArt = true;
+                    }
+                }
+                if (gotArt) haveArt = true;
+            }
+            SrwLock lk(g_mediaLock);
+            g_media.has = !(title.empty() && artist.empty());
+            g_media.playing = playing;
+            g_media.title = title;
+            g_media.artist = artist;
+            if (keyChanged) { g_media.art.clear(); g_media.serial++; }
+            if (gotArt) { g_media.art = std::move(art); g_media.serial++; }
+        } catch (...) {
+            mgr = nullptr;
+            curKey.clear();
+            haveArt = false;
+        }
+    }
+    try { winrt::uninit_apartment(); } catch (...) {}
+    return 0;
+}
+#endif  // TMB_WINRT
+
+// Funkgerät per Arbeitsthread ein-/ausschalten (which: 0 = WLAN, 1 = Bluetooth)
+void RequestRadio(int which, bool on) {
+#ifdef TMB_WINRT
+    InterlockedExchange(&g_radioReq, which * 2 + (on ? 2 : 1));
+    SetEvent(g_wrEvent);
+#else
+    (void)on;
+    OpenUri(which ? L"ms-settings:bluetooth" : L"ms-availablenetworks:");
+#endif
+}
+
+// Optimistischer Zustand direkt nach dem Umschalten (der echte Zustand folgt nach kurzer Zeit)
+ULONGLONG g_radioOvUntil[2] = {0, 0};
+bool g_radioOv[2] = {false, false};
+
+// Teil des Menue-Fingerabdrucks, der aus anderen Threads kommt (Medien-Sitzung, Funkstatus per WinRT)
+ULONGLONG PopupExtraSignature() {
+    ULONGLONG h;
+    {
+        SrwSharedLock lk(g_mediaLock);
+        h = ((ULONGLONG)(unsigned)g_media.serial << 2) | (g_media.playing ? 1ULL : 0ULL) | (g_media.has ? 2ULL : 0ULL);
+    }
+    ULONGLONG now = GetTickCount64();
+    h = h * 1099511628211ULL + (ULONGLONG)(LONG)g_btState + 2;
+    h = h * 1099511628211ULL + (ULONGLONG)(LONG)g_wifiWrState + 2;
+    h = h * 1099511628211ULL + (now < g_radioOvUntil[0] ? 1ULL : 0ULL) + (now < g_radioOvUntil[1] ? 2ULL : 0ULL) +
+        (g_radioOv[0] ? 4ULL : 0ULL) + (g_radioOv[1] ? 8ULL : 0ULL);
+    return h;
+}
+
+// Software-Funkstatus der WLAN-Adapter: 1 = an, 0 = aus, -1 = unbekannt
+int WifiRadioState() {
+    int res = -1;
+    PWLAN_INTERFACE_INFO_LIST list = nullptr;
+    if (!EnsureWlan() || WlanEnumInterfaces(g_wlan, nullptr, &list) != ERROR_SUCCESS || !list) return res;
+    for (DWORD i = 0; i < list->dwNumberOfItems; i++) {
+        DWORD sz = 0;
+        PWLAN_RADIO_STATE rs = nullptr;
+        if (WlanQueryInterface(g_wlan, &list->InterfaceInfo[i].InterfaceGuid, wlan_intf_opcode_radio_state,
+                               nullptr, &sz, (PVOID*)&rs, nullptr) == ERROR_SUCCESS && rs) {
+            bool on = false;
+            for (DWORD k = 0; k < rs->dwNumberOfPhys && k < 64; k++)
+                if (rs->PhyRadioState[k].dot11SoftwareRadioState == dot11_radio_state_on &&
+                    rs->PhyRadioState[k].dot11HardwareRadioState == dot11_radio_state_on)
+                    on = true;
+            res = on ? 1 : 0;
+            WlanFreeMemory(rs);
+            break;
+        }
+    }
+    WlanFreeMemory(list);
+    return res;
+}
+
+bool WifiRadioSet(bool on) {
+    bool ok = false;
+    PWLAN_INTERFACE_INFO_LIST list = nullptr;
+    if (!EnsureWlan() || WlanEnumInterfaces(g_wlan, nullptr, &list) != ERROR_SUCCESS || !list) return false;
+    for (DWORD i = 0; i < list->dwNumberOfItems; i++) {
+        WLAN_PHY_RADIO_STATE prs{};
+        prs.dwPhyIndex = 0;
+        prs.dot11SoftwareRadioState = on ? dot11_radio_state_on : dot11_radio_state_off;
+        prs.dot11HardwareRadioState = prs.dot11SoftwareRadioState;
+        if (WlanSetInterface(g_wlan, &list->InterfaceInfo[i].InterfaceGuid, wlan_intf_opcode_radio_state,
+                             sizeof(prs), &prs, nullptr) == ERROR_SUCCESS)
+            ok = true;
+    }
+    WlanFreeMemory(list);
+    return ok;
+}
+
+bool WifiIsOn() {
+    if (GetTickCount64() < g_radioOvUntil[0]) return g_radioOv[0];
+    int st = WifiRadioState();
+    if (st < 0) st = (int)g_wifiWrState;
+    return st != 0;  // unbekannt → als an behandeln
+}
+
+bool BluetoothIsOn() {
+    if (GetTickCount64() < g_radioOvUntil[1]) return g_radioOv[1];
+    if (g_btState >= 0) return g_btState == 1;
+    return g_st.btRadio;
+}
+
+void ToggleWifi() {
+    bool turnOn = !WifiIsOn();
+    g_radioOv[0] = turnOn;
+    g_radioOvUntil[0] = GetTickCount64() + 3000;
+    if (!WifiRadioSet(turnOn)) RequestRadio(0, turnOn);  // ohne Berechtigung: über die Windows-Funk-API
+}
+
+void ToggleBluetooth() {
+    bool turnOn = !BluetoothIsOn();
+    g_radioOv[1] = turnOn;
+    g_radioOvUntil[1] = GetTickCount64() + 3000;
+    RequestRadio(1, turnOn);
+}
+
+// ---------- Touchpad (Precision Touchpad) ----------
+// Same switch as Settings > Bluetooth & devices > Touchpad. Missing value = enabled.
+static const wchar_t* kTouchpadKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad\\Status";
+
+// SystemParametersInfo(SPI_GET/SETTOUCHPADPARAMETERS) layout of TOUCHPAD_PARAMETERS
+// (flags: bit0 touchpadPresent, bit3 touchpadEnabled)
+struct TpParams { UINT version, maxContacts, legacy, flags, sensitivity, cursorSpeed, feedback, clickForce, rzW, rzH; };
+static ULONGLONG g_tpOvUntil = 0;
+static bool g_tpOv = true;
+
+static bool TpGet(TpParams& p) {
+    p = {};
+    p.version = 1;
+    return SystemParametersInfoW(0x00AE, sizeof(p), &p, 0) != 0;  // SPI_GETTOUCHPADPARAMETERS
+}
+
+// Fallback for touchpads that ignore the Windows setting (legacy drivers, some OEM drivers):
+// disable / enable the touchpad device itself. Needs admin rights -> one UAC prompt per switch.
+static void TouchpadPnpSet(bool enable) {
+    // Find the touchpad devices in-process (fast, no admin needed) ...
+    static const GUID kClasses[2] = {
+        {0x4d36e96f, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}},   // Mouse
+        {0x745a17a0, 0x74d3, 0x11d0, {0xb6, 0xfe, 0x00, 0xa0, 0xc9, 0x0f, 0x57, 0xda}}};  // HIDClass
+    static const wchar_t* kTerms[] = {L"touch pad", L"touchpad", L"track pad", L"trackpad", L"synaptics", L"elan"};
+    std::vector<std::wstring> ids;
+    for (const GUID& cls : kClasses) {
+        HDEVINFO di = SetupDiGetClassDevsW(&cls, nullptr, nullptr, DIGCF_PRESENT);
+        if (di == INVALID_HANDLE_VALUE) continue;
+        SP_DEVINFO_DATA d{sizeof(d)};
+        for (DWORD i = 0; SetupDiEnumDeviceInfo(di, i, &d); i++) {
+            wchar_t name[256] = L"";
+            if (!SetupDiGetDeviceRegistryPropertyW(di, &d, SPDRP_FRIENDLYNAME, nullptr, (PBYTE)name, sizeof(name), nullptr))
+                SetupDiGetDeviceRegistryPropertyW(di, &d, SPDRP_DEVICEDESC, nullptr, (PBYTE)name, sizeof(name), nullptr);
+            CharLowerBuffW(name, (DWORD)wcslen(name));
+            bool match = false;
+            for (const wchar_t* t : kTerms)
+                if (wcsstr(name, t)) { match = true; break; }
+            wchar_t id[512] = L"";
+            if (match && SetupDiGetDeviceInstanceIdW(di, &d, id, 512, nullptr)) ids.push_back(id);
+        }
+        SetupDiDestroyDeviceInfoList(di);
+    }
+    if (ids.empty()) {
+        Wh_Log(L"[touchpad] PnP fallback: no touchpad device found");
+        return;
+    }
+    // ... then one quick elevated pnputil call (no PowerShell startup / WMI query)
+    std::wstring cmd = L"/d /s /c \"";
+    for (size_t i = 0; i < ids.size(); i++) {
+        if (i) cmd += L" & ";
+        cmd += enable ? L"pnputil /enable-device \"" : L"pnputil /disable-device \"";
+        cmd += ids[i] + L"\"";
+    }
+    cmd += L"\"";
+    SHELLEXECUTEINFOW sei{sizeof(sei)};
+    sei.lpVerb = L"runas";
+    sei.lpFile = L"cmd.exe";
+    sei.lpParameters = cmd.c_str();
+    sei.nShow = SW_HIDE;
+    bool ok = ShellExecuteExW(&sei) != 0;
+    Wh_Log(L"[touchpad] PnP (%s) devices=%d launched=%d", enable ? L"enable" : L"disable", (int)ids.size(), (int)ok);
+}
+
+bool TouchpadIsOn() {
+    if (GetTickCount64() < g_tpOvUntil) return g_tpOv;
+    if (Wh_GetIntValue(L"tpPnpOff", 0)) return false;  // we disabled the device ourselves
+    TpParams p;
+    if (TpGet(p) && (p.flags & 1)) return (p.flags & 8) != 0;
+    DWORD v = 1, sz = sizeof(v);
+    if (RegGetValueW(HKEY_CURRENT_USER, kTouchpadKey, L"Enabled", RRF_RT_REG_DWORD, nullptr, &v, &sz) != ERROR_SUCCESS)
+        return true;
+    return v != 0;
+}
+
+void ToggleTouchpad() {
+    bool turnOn = !TouchpadIsOn();
+    bool pnpOff = Wh_GetIntValue(L"tpPnpOff", 0) != 0;
+
+    // 1) Windows touchpad setting (Precision Touchpad)
+    TpParams p;
+    bool got = TpGet(p);
+    bool present = got && (p.flags & 1);
+    bool ok = false;
+    DWORD err = 0;
+    if (got) {
+        if (turnOn) p.flags |= 8; else p.flags &= ~8u;
+        p.version = 1;
+        ok = SystemParametersInfoW(0x00AF, sizeof(p), &p, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != 0;  // SPI_SETTOUCHPADPARAMETERS
+        if (!ok) err = GetLastError();
+    }
+    DWORD rv = turnOn ? 1 : 0;  // keep the Settings page in sync
+    RegSetKeyValueW(HKEY_CURRENT_USER, kTouchpadKey, L"Enabled", REG_DWORD, &rv, sizeof(rv));
+
+    // 2) verify: did Windows really apply it?
+    Sleep(30);
+    TpParams q;
+    bool applied = TpGet(q) && (q.flags & 1) && (((q.flags & 8) != 0) == turnOn);
+    Wh_Log(L"[touchpad] -> %s | present=%d setOk=%d err=%lu applied=%d flags=0x%08X", turnOn ? L"on" : L"off",
+           (int)present, (int)ok, err, (int)applied, q.flags);
+
+    // 3) not applied (no Precision Touchpad, or Windows ignored it): switch the device itself
+    if (turnOn) {
+        if (pnpOff) {
+            TouchpadPnpSet(true);
+            Wh_SetIntValue(L"tpPnpOff", 0);
+        } else if (!applied) {
+            // setting claims "on" but nothing to verify against: try device enable once, harmless if already enabled
+            if (!present) TouchpadPnpSet(true);
+        }
+    } else if (!applied) {
+        TouchpadPnpSet(false);
+        Wh_SetIntValue(L"tpPnpOff", 1);
+    }
+    g_tpOv = turnOn;
+    g_tpOvUntil = GetTickCount64() + 1500;
+}
+// ---------- Battery saver ----------
+static ULONGLONG g_saverOvUntil = 0;
+static bool g_saverOv = false;
+
+static bool BatterySaverIsOn() {
+    if (GetTickCount64() < g_saverOvUntil) return g_saverOv;
+    return g_st.saver;
+}
+
+static void ToggleBatterySaver() {
+    bool turnOn = !BatterySaverIsOn();
+    wchar_t args[256];
+    swprintf(args, 256,
+             L"/d /c powercfg /setdcvalueindex SCHEME_CURRENT SUB_ENERGYSAVER ESBATTTHRESHOLD %d"
+             L" & powercfg /setactive SCHEME_CURRENT",
+             turnOn ? 100 : 0);
+    ShellExecuteW(nullptr, L"open", L"cmd.exe", args, nullptr, SW_HIDE);
+    g_saverOv = turnOn;
+    g_saverOvUntil = GetTickCount64() + 4000;
+}
+
+
+// Sentinel glyph: the tile draws a vector touchpad icon instead of a font glyph
+static const wchar_t kTouchpadGlyph = 0x0001;
+
+// Touchpad icon (rounded pad + button split), centered in r
+void DrawTouchpadIcon(HDC dc, RECT r, COLORREF col, UINT dpi) {
+    float s = dpi / 96.f;
+    float cx = (r.left + r.right) / 2.f, cy = (r.top + r.bottom) / 2.f;
+    float w = 18.f * s, h = 13.f * s;
+    float x = cx - w / 2, y = cy - h / 2;
+    Gdiplus::Graphics g(dc);
+    SetupGraphics(g);
+    Gdiplus::GraphicsPath body;
+    AddRoundRect(body, x, y, w, h, 2.6f * s);
+    Gdiplus::Pen p(GpCol(col), 1.3f * s);
+    p.SetStartCap(Gdiplus::LineCapRound);
+    p.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawPath(&p, &body);
+    float by = y + h - 4.2f * s;
+    g.DrawLine(&p, x, by, x + w, by);                       // button row
+    g.DrawLine(&p, cx, by, cx, y + h);                      // left/right button split
+}
+
+// Cover: Rohdaten (WinRT-Thread) → quadratisches 128×128-Bild (WIC), nur bei neuem Cover
+static const int kArtPx = 128;
+std::vector<DWORD> g_artPx;
+int g_artSerialDecoded = -1;
+
+void UpdateArt() {
+    int serial;
+    std::vector<BYTE> bytes;
+    {
+        SrwLock lk(g_mediaLock);
+        serial = g_media.serial;
+        if (serial == g_artSerialDecoded) return;
+        bytes = g_media.art;
+    }
+    g_artSerialDecoded = serial;
+    g_artPx.clear();
+    if (bytes.empty()) return;
+    IWICImagingFactory* f = nullptr;
+    if (FAILED(CoCreateInstance(kCLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                kIID_IWICImagingFactory, (void**)&f)) || !f)
+        return;
+    IWICStream* st = nullptr;
+    IWICBitmapDecoder* dec = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapScaler* scaler = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    if (SUCCEEDED(f->CreateStream(&st)) && st &&
+        SUCCEEDED(st->InitializeFromMemory(bytes.data(), (DWORD)bytes.size())) &&
+        SUCCEEDED(f->CreateDecoderFromStream(st, nullptr, WICDecodeMetadataCacheOnDemand, &dec)) && dec &&
+        SUCCEEDED(dec->GetFrame(0, &frame)) && frame) {
+        UINT iw = 0, ih = 0;
+        frame->GetSize(&iw, &ih);
+        if (iw && ih) {
+            // kurze Seite auf 128 px skalieren, dann mittig quadratisch ausschneiden
+            UINT sw = kArtPx, sh = kArtPx;
+            if (iw > ih) sw = (UINT)((double)kArtPx * iw / ih + 0.5);
+            else if (ih > iw) sh = (UINT)((double)kArtPx * ih / iw + 0.5);
+            if (SUCCEEDED(f->CreateBitmapScaler(&scaler)) && scaler &&
+                SUCCEEDED(scaler->Initialize(frame, sw, sh, WICBitmapInterpolationModeFant)) &&
+                SUCCEEDED(f->CreateFormatConverter(&conv)) && conv &&
+                SUCCEEDED(conv->Initialize(scaler, kFmt32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                           WICBitmapPaletteTypeCustom))) {
+                WICRect rc{(INT)((sw - kArtPx) / 2), (INT)((sh - kArtPx) / 2), kArtPx, kArtPx};
+                std::vector<DWORD> px((size_t)kArtPx * kArtPx);
+                if (SUCCEEDED(conv->CopyPixels(&rc, kArtPx * 4, (UINT)(px.size() * 4), (BYTE*)px.data())))
+                    g_artPx = std::move(px);
+            }
+        }
+    }
+    if (conv) conv->Release();
+    if (scaler) scaler->Release();
+    if (frame) frame->Release();
+    if (dec) dec->Release();
+    if (st) st->Release();
+    f->Release();
+}
+
 // ---------- Kacheln (Kontrollzentrum im Karten-Design) ----------
 struct TileDef {
     int x, y, w, h;   // DIP, relativ zur Zeile
@@ -4070,6 +6548,7 @@ struct TileDef {
     bool active;
     std::function<void()> act;
     int result;       // 0 = offen lassen, 1 = schließen, 2 = neu aufbauen
+    std::function<void()> toggle;  // optional: Klick auf den Icon-Kreis schaltet um (WLAN/Bluetooth), Rest öffnet das Menü
 };
 
 RECT TileRect(const TileDef& t, RECT rc, UINT dpi) {
@@ -4090,7 +6569,16 @@ void PaintTiles(HDC dc, RECT rc, POINT ms, bool in, const std::vector<TileDef>& 
         if (hot) HiFill(r, rad);
         COLORREF fg = hot ? c.onHover : c.fg;
         if (t.kind == 1) {
-            Glyph(dc, t.glyph, r, g_iconFont, fg);
+            COLORREF gc = fg;
+            if (t.active) {  // like the Wi-Fi / Bluetooth tiles: white disc, accent-colored icon
+                Gdiplus::Graphics g(dc);
+                SetupGraphics(g);
+                Gdiplus::SolidBrush wb(Gdiplus::Color(255, 255, 255, 255));
+                g.FillEllipse(&wb, (float)r.left, (float)r.top, (float)(r.right - r.left), (float)(r.bottom - r.top));
+                gc = HighlightColor();
+            }
+            if (t.glyph == kTouchpadGlyph) DrawTouchpadIcon(dc, r, gc, dpi);
+            else Glyph(dc, t.glyph, r, g_iconFont, gc);
             continue;
         }
         if (t.kind == 0) {
@@ -4111,10 +6599,46 @@ void PaintTiles(HDC dc, RECT rc, POINT ms, bool in, const std::vector<TileDef>& 
             Txt(dc, T(t.sub), {cr.right + S(10), mid, r.right - S(8), r.bottom - S(8)}, g_fontSmall, fg, DT_LEFT);
             continue;
         }
-        // Medien: Titel oben, drei Knöpfe unten
-        Txt(dc, T(t.title), {r.left + S(14), r.top + S(10), r.right - S(10), r.top + S(32)}, g_fontBold, c.fg, DT_LEFT);
-        Txt(dc, T(t.sub), {r.left + S(14), r.top + S(32), r.right - S(10), r.top + S(50)}, g_fontSmall, c.fg, DT_LEFT);
-        static const wchar_t mg[3] = {0xE892, 0xE768, 0xE893};  // Zurück, Play/Pause, Weiter
+        // Medien: Cover + Titel/Interpret oben (wie macOS), drei Knöpfe unten
+        bool mHas = false, mPlaying = false;
+        std::wstring mTitle, mArtist;
+        {
+            SrwLock lk(g_mediaLock);
+            mHas = g_media.has;
+            mPlaying = g_media.playing;
+            mTitle = g_media.title;
+            mArtist = g_media.artist;
+        }
+        if (mHas) {
+            int asz = S(42);
+            RECT ar{r.left + S(12), r.top + S(12), r.left + S(12) + asz, r.top + S(12) + asz};
+            {
+                Gdiplus::Graphics g(dc);
+                SetupGraphics(g);
+                g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                Gdiplus::GraphicsPath ap;
+                AddRoundRect(ap, (float)ar.left, (float)ar.top, (float)asz, (float)asz, (float)S(8));
+                if (!g_artPx.empty()) {
+                    Gdiplus::Bitmap bmp(kArtPx, kArtPx, kArtPx * 4, PixelFormat32bppPARGB, (BYTE*)g_artPx.data());
+                    Gdiplus::TextureBrush tb(&bmp, Gdiplus::WrapModeClamp);
+                    tb.TranslateTransform((float)ar.left, (float)ar.top);
+                    tb.ScaleTransform((float)asz / kArtPx, (float)asz / kArtPx);
+                    g.FillPath(&tb, &ap);
+                } else {
+                    Gdiplus::SolidBrush pb(GpCol(c.fg, 40));
+                    g.FillPath(&pb, &ap);
+                }
+            }
+            if (g_artPx.empty()) Glyph(dc, 0xE8D6, ar, g_iconSmall, c.fg);  // Notensymbol, falls kein Cover
+            int tx = ar.right + S(10);
+            Txt(dc, mTitle, {tx, r.top + S(12), r.right - S(10), r.top + S(12) + asz / 2}, g_fontBold, c.fg, DT_LEFT);
+            Txt(dc, mArtist, {tx, r.top + S(12) + asz / 2, r.right - S(10), r.top + S(12) + asz}, g_fontSmall,
+                Blend(c.fg, c.bg, 70), DT_LEFT);
+        } else {
+            Txt(dc, T(t.title), {r.left + S(14), r.top + S(10), r.right - S(10), r.top + S(32)}, g_fontBold, c.fg, DT_LEFT);
+            Txt(dc, T(t.sub), {r.left + S(14), r.top + S(32), r.right - S(10), r.top + S(50)}, g_fontSmall, c.fg, DT_LEFT);
+        }
+        const wchar_t mg[3] = {0xE892, (wchar_t)(mHas && mPlaying ? 0xE769 : 0xE768), 0xE893};  // Zurück, Play/Pause, Weiter
         int bw = (r.right - r.left - S(12)) / 3;
         for (int k = 0; k < 3; k++) {
             RECT br{r.left + S(6) + k * bw, r.bottom - S(46), r.left + S(6) + (k + 1) * bw, r.bottom - S(8)};
@@ -4143,6 +6667,19 @@ Row TileRow(int height, std::vector<TileDef> tiles) {
                 WORD keys[3] = {VK_MEDIA_PREV_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_NEXT_TRACK};
                 PressCombo({keys[third < 0 ? 0 : (third > 2 ? 2 : third)]});
                 return 0;
+            }
+            if (t.kind == 1 && t.toggle) {  // round toggle tile (touchpad)
+                t.toggle();
+                return 2;
+            }
+            if (t.kind == 0 && t.toggle) {  // Klick auf den Icon-Kreis schaltet um, der Rest öffnet das Menü
+                int d = MulDiv(32, dpi, 96);
+                RECT cr{tr.left + MulDiv(12, dpi, 96), (tr.top + tr.bottom - d) / 2,
+                        tr.left + MulDiv(12, dpi, 96) + d, (tr.top + tr.bottom + d) / 2};
+                if (PtInRect(&cr, p)) {
+                    t.toggle();
+                    return 2;
+                }
             }
             if (t.act) t.act();
             return t.result;
@@ -4181,14 +6718,18 @@ std::wstring CurrentSsid() {
 
 void BuildControlMenuCards(std::vector<Row>& rows) {
     g_popupW = 330;
-    std::wstring ssid = CurrentSsid();
-    std::wstring wsub = g_st.wifi ? (ssid.empty() ? L"Verbunden" : ssid) : (g_st.online ? L"LAN" : L"Aus");
+    UpdateArt();
+    bool wifiOn = WifiIsOn(), btOn = BluetoothIsOn();
+    std::wstring ssid = wifiOn ? CurrentSsid() : std::wstring();
+    std::wstring wsub = !wifiOn ? L"Aus"
+                      : g_st.wifi ? (ssid.empty() ? L"Verbunden" : ssid)
+                      : (g_st.online ? L"LAN" : L"Ein");
     rows.push_back(TileRow(130, {
-        {10, 0, 150, 60, 0, 0xE701, L"WLAN", wsub, g_st.wifi || g_st.online,
-         [] { g_popupAct = ACT_WIFI; WifiScan(); }, 2},
+        {10, 0, 150, 60, 0, 0xE701, L"WLAN", wsub, wifiOn,
+         [] { g_popupAct = ACT_WIFI; WifiScan(); }, 2, [] { ToggleWifi(); }},
         {10, 70, 150, 60, 0, 0xE702, L"Bluetooth",
-         !g_st.btRadio ? L"Aus" : g_st.btConnected ? std::to_wstring(g_st.btConnected) + T(L" verbunden") : L"Ein",
-         g_st.btRadio, [] { g_popupAct = ACT_BLUETOOTH; }, 2},
+         !btOn ? L"Aus" : g_st.btConnected ? std::to_wstring(g_st.btConnected) + T(L" verbunden") : L"Ein",
+         btOn, [] { g_popupAct = ACT_BLUETOOTH; }, 2, [] { ToggleBluetooth(); }},
         {170, 0, 150, 130, 2, 0, L"Medien", L"Wiedergabe steuern", false, nullptr, 0},
     }));
     rows.push_back(Spacer(10));
@@ -4199,8 +6740,8 @@ void BuildControlMenuCards(std::vector<Row>& rows) {
     }));
     rows.push_back(Spacer(10));
     rows.push_back(TileRow(60, {
-        {10, 0, 60, 60, 1, 0xE706, L"", L"", false, [] { OpenUri(L"ms-settings:nightlight"); }, 1},
-        {100, 0, 60, 60, 1, 0xE713, L"", L"", false, [] { OpenUri(L"ms-settings:"); }, 1},
+        {10, 0, 60, 60, 1, kTouchpadGlyph, L"", L"", TouchpadIsOn(), nullptr, 2, [] { ToggleTouchpad(); }},
+        {100, 0, 60, 60, 1, 0xEBBF, L"", L"", BatterySaverIsOn(), nullptr, 2, [] { ToggleBatterySaver(); }},
         {170, 0, 150, 60, 0, 0xEA8F, L"Mitteilungen", L"Win+N", false, [] { PressCombo({VK_LWIN, 'N'}); }, 1},
     }));
     if (g_st.hasAudio) {
@@ -4215,9 +6756,10 @@ void BuildControlMenuCards(std::vector<Row>& rows) {
         sl.onChange = [](float v) { SetVolume(v); };
         rows.push_back(sl);
         std::wstring dev;
+        int devK = 2;
         for (auto& d : ListAudioDevices())
-            if (d.def) dev = d.name;
-        Row o = Item(L"Ausgabegerät", [] { g_popupAct = ACT_VOLUME; }, 0xE7F5, dev);
+            if (d.def) { dev = d.name; devK = d.kind; }
+        Row o = Item(L"Ausgabegerät", [] { g_popupAct = ACT_OUTPUT; }, DevGlyph(devK), dev);
         o.keepOpen = true;
         rows.push_back(o);
     }
@@ -4268,36 +6810,6 @@ void BuildControlMenu(std::vector<Row>& rows) {
 }
 
 // ---------- Bluetooth ----------
-struct BtDev { std::wstring name; bool connected; ULONG cod; };
-
-std::vector<BtDev> ListBtDevices() {
-    std::vector<BtDev> v;
-    BLUETOOTH_DEVICE_SEARCH_PARAMS sp{sizeof(sp)};
-    sp.fReturnAuthenticated = TRUE;
-    sp.fReturnRemembered = TRUE;
-    sp.fReturnConnected = TRUE;
-    sp.fReturnUnknown = FALSE;
-    sp.fIssueInquiry = FALSE;
-    BLUETOOTH_DEVICE_INFO di{sizeof(di)};
-    HBLUETOOTH_DEVICE_FIND df = BluetoothFindFirstDevice(&sp, &di);
-    if (!df) return v;
-    do {
-        if (di.fRemembered || di.fAuthenticated || di.fConnected) {
-            std::wstring n = di.szName[0] ? di.szName : L"Unbekanntes Gerät";
-            bool dup = false;
-            for (auto& e : v)
-                if (e.name == n) { e.connected = e.connected || di.fConnected; dup = true; }
-            if (!dup) v.push_back({n, di.fConnected != FALSE, di.ulClassofDevice});
-        }
-        di.dwSize = sizeof(di);
-    } while (BluetoothFindNextDevice(df, &di));
-    BluetoothFindDeviceClose(df);
-    std::sort(v.begin(), v.end(), [](const BtDev& a, const BtDev& b) {
-        return a.connected != b.connected ? a.connected : a.name < b.name;
-    });
-    return v;
-}
-
 // passendes Symbol zur Geräteklasse
 wchar_t BtGlyph(ULONG cod) {
     int major = (cod >> 8) & 0x1F, minor = (cod >> 2) & 0x3F;
@@ -4314,9 +6826,8 @@ void BuildBluetoothMenu(std::vector<Row>& rows) {
     if (!g_st.btRadio) {
         rows.push_back(Info(L"Bluetooth ist aus oder nicht vorhanden", L""));
     } else {
-        auto devs = ListBtDevices();
-        if (devs.empty()) rows.push_back(Info(L"Keine gekoppelten Geräte", L""));
-        for (auto& d : devs) {
+        if (g_btDevices.empty()) rows.push_back(Info(L"Keine gekoppelten Geräte", L""));
+        for (const auto& d : g_btDevices) {
             Row r = Item(d.name, [] { OpenUri(L"ms-settings:bluetooth"); }, BtGlyph(d.cod),
                          d.connected ? L"Verbunden" : L"Gekoppelt");
             r.checked = d.connected;
@@ -4393,6 +6904,158 @@ bool IsDesktopWindow(HWND w) {
     return !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW");
 }
 
+// ======================================================================
+// Native Menüleisten der Apps ausblenden (Menüs wandern in die obere Leiste, wie am Mac)
+// ======================================================================
+// SetMenu(hwnd, nullptr) löst das Menü vom Fenster, ohne es zu zerstören. Das HMENU merken wir
+// uns hier: die obere Leiste liest die Einträge weiter daraus und schickt WM_COMMAND an das
+// Fenster – genau wie bei Apps, deren Menüleiste sichtbar bleibt. HMENU-Handles sind
+// prozessübergreifend gültig (das nutzt die Leiste schon für TrackPopupMenu/GetMenu).
+std::unordered_map<HWND, HMENU> g_hiddenMenus;   // Fenster -> abgelöstes Menü
+struct MenuStripInfo { int count; ULONGLONG last; };
+std::unordered_map<HWND, MenuStripInfo> g_menuStrip;  // Schutz vor Apps, die ihr Menü ständig neu setzen
+std::unordered_set<HWND> g_menuSkip;  // Fenster, die in Ruhe gelassen werden (SetMenu schlug fehl / Dauerkonflikt)
+
+// Menü einer App: das abgelöste Menü, falls vorhanden, sonst das echte Fensternetz
+HMENU GetAppMenu(HWND w) {
+    auto it = g_hiddenMenus.find(w);
+    if (it != g_hiddenMenus.end() && IsMenu(it->second)) return it->second;
+    return GetMenu(w);
+}
+
+// Ist die exe des Fensters in der Ausnahmeliste? (Namen mit/ohne ".exe", getrennt durch ; oder ,)
+bool MenuHideExcluded(HWND w) {
+    const std::wstring& list = g_s.hideExclude;
+    if (list.empty()) return false;
+    std::wstring path = ProcessPathOf(w);
+    size_t sl = path.find_last_of(L'\\');
+    std::wstring exe = sl == std::wstring::npos ? path : path.substr(sl + 1);
+    if (exe.empty()) return false;
+    std::wstring noExt = exe;
+    if (noExt.size() > 4 && _wcsicmp(noExt.c_str() + noExt.size() - 4, L".exe") == 0)
+        noExt.resize(noExt.size() - 4);
+    size_t pos = 0;
+    while (pos <= list.size()) {
+        size_t end = list.find_first_of(L";,", pos);
+        if (end == std::wstring::npos) end = list.size();
+        std::wstring item = list.substr(pos, end - pos);
+        size_t a = item.find_first_not_of(L" \t"), b = item.find_last_not_of(L" \t");
+        if (a == std::wstring::npos) item.clear();
+        else item = item.substr(a, b - a + 1);
+        if (!item.empty() && (_wcsicmp(item.c_str(), exe.c_str()) == 0 ||
+                              _wcsicmp(item.c_str(), noExt.c_str()) == 0))
+            return true;
+        pos = end + 1;
+    }
+    return false;
+}
+
+// Nicht-Client-Bereich neu berechnen lassen (Fenster behält seine Größe, die Client-Fläche ändert sich);
+// asynchron, damit die Leiste nie auf eine blockierte App wartet
+void RefreshWindowFrame(HWND w) {
+    if (!w || !IsWindow(w)) return;
+    SetWindowPos(w, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
+                 SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+    // SetMenu changes the non-client area. DrawMenuBar forces the old bar to disappear
+    // immediately instead of waiting for the app's next repaint.
+    DrawMenuBar(w);
+    RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+void ShowNativeMenu(HWND w) {
+    auto it = g_hiddenMenus.find(w);
+    if (it == g_hiddenMenus.end()) return;
+    HMENU m = it->second;
+    if (!IsWindow(w) || !IsMenu(m)) {
+        g_hiddenMenus.erase(it);
+        return;
+    }
+    // If the app installed a replacement menu while ours was detached, keep the app's
+    // current menu and forget the old handle. If the app is merely hung, retry later.
+    if (GetMenu(w)) {
+        g_hiddenMenus.erase(it);
+        return;
+    }
+    if (IsHungAppWindow(w)) return;
+    if (SetMenu(w, m)) {
+        g_hiddenMenus.erase(it);
+        RefreshWindowFrame(w);
+    }
+}
+
+void ShowAllNativeMenus() {
+    std::vector<HWND> v;
+    for (auto& kv : g_hiddenMenus) v.push_back(kv.first);
+    for (HWND w : v) ShowNativeMenu(w);
+    // Remove dead windows, but retain live entries whose app was temporarily hung or
+    // rejected the restore. A later sync/unload attempt can still restore those menus.
+    for (auto it = g_hiddenMenus.begin(); it != g_hiddenMenus.end();) {
+        if (!IsWindow(it->first)) it = g_hiddenMenus.erase(it);
+        else ++it;
+    }
+    g_menuStrip.clear();
+    g_menuSkip.clear();
+}
+
+// The per-process companion owns native-menu discovery and detachment. The
+// Explorer process only maintains HWND/HMENU entries received through
+// WM_TMB_NATIVE_MENU; enumerating every desktop window here was redundant.
+void SyncNativeMenus(bool /*all*/) {
+    PERF();
+    if (!g_s.hideNativeMenus || !g_s.appMenus) {
+        if (!g_hiddenMenus.empty() || !g_menuSkip.empty() || !g_menuStrip.empty()) ShowAllNativeMenus();
+        return;
+    }
+
+    // Forget destroyed windows and restore windows which have become exceptions.
+    std::vector<HWND> restore;
+    for (auto it = g_hiddenMenus.begin(); it != g_hiddenMenus.end();) {
+        if (!IsWindow(it->first)) {
+            it = g_hiddenMenus.erase(it);
+            continue;
+        }
+        if (MenuHideExcluded(it->first)) restore.push_back(it->first);
+        ++it;
+    }
+    for (HWND w : restore) {
+        ShowNativeMenu(w);
+        g_menuStrip.erase(w);
+        g_menuSkip.erase(w);
+    }
+    for (auto it = g_menuSkip.begin(); it != g_menuSkip.end();)
+        it = IsWindow(*it) ? std::next(it) : g_menuSkip.erase(it);
+    for (auto it = g_menuStrip.begin(); it != g_menuStrip.end();)
+        it = IsWindow(it->first) ? std::next(it) : g_menuStrip.erase(it);
+}
+
+void UpdateAppMenuTitles(HWND w);
+
+// Nach Änderung der Einstellung (aus Commit): Fenster abgleichen und Menütitel der Leiste neu lesen
+void ApplyNativeMenus() {
+    SyncNativeMenus(true);
+    if (g_lastFg) UpdateAppMenuTitles(g_lastFg);
+}
+
+// Alle 2 s (aus dem 500-ms-Timer): aktive Menütitel aktuell halten.
+// Neue native Menüs werden von den Prozess-Hooks per WM_TMB_NATIVE_MENU gemeldet.
+void TickNativeMenus() {
+    static int s_n = 0;
+    // Если пользователь выключил перенос меню, повторяем восстановление, если приложение
+    // временно зависло в момент первого SetMenu(). Таймер уже работает раз в 500 мс.
+    if (!g_s.hideNativeMenus || !g_s.appMenus) {
+        if (!g_hiddenMenus.empty() && (++s_n % 4) == 0) ShowAllNativeMenus();
+        return;
+    }
+    if (++s_n % 4) return;
+    if (s_n % 20 == 0) SyncNativeMenus(false);  // cleanup/exception check every 10 s
+    if (g_lastFg && g_hiddenMenus.count(g_lastFg)) {
+        std::vector<std::wstring> before = g_appMenuTitles;
+        UpdateAppMenuTitles(g_lastFg);
+        if (before != g_appMenuTitles) RequestRender();
+    }
+}
+
 void UpdateAppMenuTitles(HWND w) {
     g_appMenuTitles.clear();
     g_appMenuNative = false;
@@ -4406,7 +7069,7 @@ void UpdateAppMenuTitles(HWND w) {
         return;
     }
     if (IsShellWindow(w)) return;
-    HMENU m = GetMenu(w);
+    HMENU m = GetAppMenu(w);  // abgelöstes Menü, falls die native Leiste ausgeblendet wurde
     int n = m && IsMenu(m) ? GetMenuItemCount(m) : 0;
     if (n > 0) {
         for (int i = 0; i < n && i < 12; i++) {
@@ -4425,9 +7088,14 @@ void UpdateAppMenuTitles(HWND w) {
     g_appMenuTitles = {L"Datei", L"Bearbeiten", L"Ansicht", L"Gehe zu", L"Fenster", L"Hilfe"};
 }
 
-void AddNativeMenuItems(std::vector<Row>& rows, HWND w, HMENU sub, int depth) {
+void AddNativeMenuItemsImpl(std::vector<Row>& rows, HWND w, HMENU sub, int depth,
+                            std::unordered_set<HMENU>& visited) {
+    // Guard against malformed menu graphs and exceptionally large extension menus.
+    if (!sub || !IsMenu(sub) || depth > 8 || rows.size() >= 512) return;
+    if (!visited.insert(sub).second) return;
+
     int n = GetMenuItemCount(sub);
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n && rows.size() < 512; i++) {
         MENUITEMINFOW mii{sizeof(mii)};
         mii.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU;
         if (!GetMenuItemInfoW(sub, i, TRUE, &mii)) continue;
@@ -4441,10 +7109,9 @@ void AddNativeMenuItems(std::vector<Row>& rows, HWND w, HMENU sub, int depth) {
         std::wstring text = CleanMenuText(buf, &accel);
         if (text.empty()) continue;
         if (mii.hSubMenu) {
-            if (depth > 0) continue;  // tiefere Untermenüs werden nicht angezeigt
             if (!rows.empty() && rows.back().type != ROW_SEP) rows.push_back(Sep());
             rows.push_back(Header(text));
-            AddNativeMenuItems(rows, w, mii.hSubMenu, depth + 1);
+            AddNativeMenuItemsImpl(rows, w, mii.hSubMenu, depth + 1, visited);
             if (!rows.empty() && rows.back().type != ROW_SEP) rows.push_back(Sep());
             continue;
         }
@@ -4459,7 +7126,14 @@ void AddNativeMenuItems(std::vector<Row>& rows, HWND w, HMENU sub, int depth) {
         r.checked = (mii.fState & MFS_CHECKED) != 0;
         rows.push_back(r);
     }
+    visited.erase(sub);
 }
+
+void AddNativeMenuItems(std::vector<Row>& rows, HWND w, HMENU sub, int depth) {
+    std::unordered_set<HMENU> visited;
+    AddNativeMenuItemsImpl(rows, w, sub, depth, visited);
+}
+
 
 // Fenster einer App (gleicher Prozess bzw. alle Explorer-Fenster) für das Fenster-Menü
 struct WinEntry { HWND hwnd; std::wstring title; };
@@ -4641,11 +7315,13 @@ void BuildAppMenuIdx(std::vector<Row>& rows) {
         return;
     }
     if (g_appMenuNative) {
-        HMENU m = GetMenu(w);
+        HMENU m = GetAppMenu(w);
         HMENU sub = m ? GetSubMenu(m, idx) : nullptr;
         if (sub) {
             // App ihr Menü aktualisieren lassen (aktiv/grau, Häkchen)
             DWORD_PTR res = 0;
+            if (g_hiddenMenus.count(w))  // Menüleiste ist abgelöst: Apps aktualisieren ihr Menü oft schon bei WM_INITMENU
+                SendMessageTimeoutW(w, WM_INITMENU, (WPARAM)m, 0, SMTO_ABORTIFHUNG, 200, &res);
             SendMessageTimeoutW(w, WM_INITMENUPOPUP, (WPARAM)sub, idx, SMTO_ABORTIFHUNG, 200, &res);
             AddNativeMenuItems(rows, w, sub, 0);
             while (!rows.empty() && rows.back().type == ROW_SEP) rows.pop_back();
@@ -4749,6 +7425,7 @@ void BuildMenu(Action a, std::vector<Row>& rows) {
     case ACT_CLOCK:   BuildClockMenu(rows); break;
     case ACT_BATTERY: BuildBatteryMenu(rows); break;
     case ACT_VOLUME:  BuildVolumeMenu(rows); break;
+    case ACT_OUTPUT:  BuildOutputMenu(rows); break;
     case ACT_WIFI:    BuildWifiMenu(rows); break;
     case ACT_TRAY:    BuildTrayMenu(rows); break;
     case ACT_KBD:     BuildKbdMenu(rows); break;
@@ -4791,7 +7468,7 @@ void DrawPopupContent(HWND w, HDC mem, RECT rc, COLORREF clear) {
             i = j;
         }
     }
-    int inset = cards ? S(22) : S(14), hin = cards ? S(12) : S(6);
+    int inset = cards ? S(22) : S(14), hin = cards ? S(12) : (c.solid ? S(5) : S(6));
 
     int hovered = g_mouseIn ? RowAt(g_mouse) : -1;
     for (size_t i = 0; i < g_rows.size() && i < g_rowRects.size(); i++) {
@@ -4805,14 +7482,23 @@ void DrawPopupContent(HWND w, HDC mem, RECT rc, COLORREF clear) {
 
         switch (r.type) {
         case ROW_HEADER:
-            Txt(mem, r.text, {x0, rr.top, x1, rr.bottom}, g_fontBold, c.dim, DT_LEFT);
+            // macOS: Abschnittsüberschriften in gedämpftem Grau
+            Txt(mem, r.text, {x0, rr.top, x1, rr.bottom}, g_fontBold,
+                c.solid ? Blend(c.fg, c.bg, 55) : c.dim, DT_LEFT);
             break;
         case ROW_SEP:
-            // keine Linie – nur Abstand zwischen den Gruppen
+            if (c.solid) {  // flaches macOS-Menü: dünne Trennlinie
+                int mid = (rr.top + rr.bottom) / 2;
+                RECT ln{rr.left + S(12), mid, rr.right - S(12), mid + (S(1) < 1 ? 1 : S(1))};
+                HBRUSH lb = CreateSolidBrush(c.sep);
+                FillRect(mem, &ln, lb);
+                DeleteObject(lb);
+            }
+            // sonst keine Linie – nur Abstand zwischen den Gruppen
             break;
         case ROW_ITEM: {
             hot = hot && c.hoverOn;
-            if (hot) HiFill(hl, S(6));
+            if (hot) { if (c.solid) FillRoundAA(mem, hl, (float)S(5), c.hover); else HiFill(hl, S(6)); }
             COLORREF tc = hot ? c.onHover : (r.enabled ? c.fg : c.faint);
             COLORREF dc = hot ? c.onHover : c.dim;
             RECT gr{x0, rr.top, x0 + S(20), rr.bottom};
@@ -4845,7 +7531,7 @@ void DrawPopupContent(HWND w, HDC mem, RECT rc, COLORREF clear) {
             break;
         case ROW_BAR: {
             hot = hot && c.hoverOn;
-            if (hot) HiFill(hl, S(6));
+            if (hot) { if (c.solid) FillRoundAA(mem, hl, (float)S(5), c.hover); else HiFill(hl, S(6)); }
             RECT bar;
             if (!r.text.empty()) {
                 RECT tl{x0, rr.top + S(3), x1, rr.top + S(22)};
@@ -4887,7 +7573,7 @@ void DrawPopupContent(HWND w, HDC mem, RECT rc, COLORREF clear) {
     // dezenter Rahmen
     HPEN pen = CreatePen(PS_SOLID, 1, c.sep);
     HGDIOBJ op = SelectObject(mem, pen), ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
-    RoundRect(mem, 0, 0, rc.right, rc.bottom, S(cards ? 32 : 16), S(cards ? 32 : 16));
+    RoundRect(mem, 0, 0, rc.right, rc.bottom, S(PopRadDip() * 2), S(PopRadDip() * 2));
     SelectObject(mem, op);
     SelectObject(mem, ob);
     DeleteObject(pen);
@@ -4912,6 +7598,27 @@ void ApplyPopupAccent(HWND h) {
 
 int g_rgnW = 0, g_rgnH = 0;
 
+static int g_popAlpha = 255;
+static int g_popFinalY = 0;
+static ULONGLONG g_popAnimStart = 0;
+static bool g_popAnimating = false;
+#define POP_ANIM_MS 160
+
+// Кэшируем последний слой меню: UpdateLayeredWindow требует ненулевой hdcSrc при ULW_ALPHA.
+static HDC g_popupSurfaceDC = nullptr;
+static HBITMAP g_popupSurfaceBitmap = nullptr;
+static HGDIOBJ g_popupSurfaceOldBitmap = nullptr;
+
+static void ReleasePopupSurface() {
+    if (g_popupSurfaceDC && g_popupSurfaceOldBitmap)
+        SelectObject(g_popupSurfaceDC, g_popupSurfaceOldBitmap);
+    if (g_popupSurfaceDC) DeleteDC(g_popupSurfaceDC);
+    if (g_popupSurfaceBitmap) DeleteObject(g_popupSurfaceBitmap);
+    g_popupSurfaceDC = nullptr;
+    g_popupSurfaceBitmap = nullptr;
+    g_popupSurfaceOldBitmap = nullptr;
+}
+
 // Menü mit echter Transparenz rendern (wie die Leiste: schwarz/weiß → Alpha)
 void RenderPopup() {
     HWND h = g_popup;
@@ -4922,7 +7629,7 @@ void RenderPopup() {
     if (w <= 0 || ht <= 0) return;
     UINT dpi = ScaledDpi(h);
     EnsureFonts(dpi);
-    int rad = MulDiv(PopCards() ? 16 : 8, dpi, 96);
+    int rad = MulDiv(PopRadDip(), dpi, 96);
 
     if (w != g_rgnW || ht != g_rgnH) {
         SetWindowRgn(h, CreateRoundRectRgn(0, 0, w + 1, ht + 1, rad * 2, rad * 2), FALSE);
@@ -5033,16 +7740,48 @@ void RenderPopup() {
 
     POINT dst{wr.left, wr.top}, src{0, 0};
     SIZE sz{w, ht};
-    BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    BLENDFUNCTION bf{AC_SRC_OVER, 0, (BYTE)g_popAlpha, AC_SRC_ALPHA};
     UpdateLayeredWindow(h, screen, &dst, &sz, dk, &src, 0, &bf, ULW_ALPHA);
 
-    SelectObject(dk, ok_);
+    // Сохраняем основной DC/bitmap до следующего RenderPopup или закрытия меню,
+    // чтобы анимация меняла только global alpha без повторного рендеринга.
+    ReleasePopupSurface();
+    g_popupSurfaceDC = dk;
+    g_popupSurfaceBitmap = bk;
+    g_popupSurfaceOldBitmap = ok_;
+    dk = nullptr;
+    bk = nullptr;
+
     SelectObject(dw, ow_);
-    DeleteDC(dk);
     DeleteDC(dw);
-    DeleteObject(bk);
     DeleteObject(bw);
     ReleaseDC(nullptr, screen);
+}
+
+
+// Во время анимации не перерисовываем содержимое: только смещаем окно и меняем общий alpha.
+static void PopupAnimTick(HWND w) {
+    if (!g_popAnimating || g_popup != w) {
+        KillTimer(w, 2);
+        return;
+    }
+    double t = (double)(GetTickCount64() - g_popAnimStart) / (double)POP_ANIM_MS;
+    if (t > 1.0) t = 1.0;
+    double e = 1.0 - std::pow(1.0 - t, 3.0);
+    int dy = (int)std::lround((1.0 - e) * MulDiv(8, ScaledDpi(w), 96));
+    g_popAlpha = (int)std::lround(e * 255.0);
+    RECT wr{};
+    if (!GetWindowRect(w, &wr)) return;
+    SetWindowPos(w, nullptr, wr.left, g_popFinalY - dy, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    BLENDFUNCTION bf{AC_SRC_OVER, 0, (BYTE)g_popAlpha, AC_SRC_ALPHA};
+    POINT src{0, 0};
+    if (g_popupSurfaceDC)
+        UpdateLayeredWindow(w, nullptr, nullptr, nullptr, g_popupSurfaceDC, &src, 0, &bf, ULW_ALPHA);
+    if (t >= 1.0) {
+        KillTimer(w, 2);
+        g_popAnimating = false;
+    }
 }
 
 int PopupX(int w) {
@@ -5075,6 +7814,7 @@ void PopupRefresh() {
 }
 
 void OpenPopup(HWND bar, Action a, int hitL, int hitR) {
+    const bool hadPopup = g_popup != nullptr;  // Wechsel zwischen Menüs bleibt instant
     if (g_popup) DestroyWindow(g_popup);
     g_popupBar = bar;
     g_popupAct = a;
@@ -5083,8 +7823,12 @@ void OpenPopup(HWND bar, Action a, int hitL, int hitR) {
     g_mouseIn = false;
     if (a == ACT_WIFI) WifiScan();
     UpdateStatus();
+    PublishPollDemand();
+    if (a == ACT_WIFI || a == ACT_BLUETOOTH || a == ACT_CONTROL) PollKick();  // frische Werte fuer das Menue
     g_rows.clear();
     BuildMenu(a, g_rows);
+    g_lastPopupSig = PopupSignature();
+    g_lastPopupRefreshTick = GetTickCount64();
     if (g_rows.empty()) {
         g_popupAct = ACT_NONE;
         return;
@@ -5098,7 +7842,7 @@ void OpenPopup(HWND bar, Action a, int hitL, int hitR) {
     g_anchorL = br.left + hitL;
     g_anchorR = br.left + hitR;
     int x = PopupX(w);
-    int y = br.bottom + MulDiv(4, dpi, 96);
+    int y = br.bottom + MulDiv(g_s.style == 1 ? 1 : 4, dpi, 96);
 
     g_rgnW = g_rgnH = 0;
     g_popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, kPopupClass, L"", WS_POPUP,
@@ -5113,7 +7857,16 @@ void OpenPopup(HWND bar, Action a, int hitL, int hitR) {
     BOOL dark = GetPopColors().dark;
     DwmSetWindowAttribute(g_popup, 20, &dark, sizeof(dark));
     ApplyPopupAccent(g_popup);
+    g_popFinalY = y;
+    g_popAlpha = hadPopup ? 255 : 0;
+    g_popAnimating = !hadPopup;
     RenderPopup();
+    if (!hadPopup) {
+        g_popAnimStart = GetTickCount64();
+        SetWindowPos(g_popup, nullptr, x, y - MulDiv(8, dpi, 96), 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetTimer(g_popup, 2, 8, nullptr);
+    }
     ShowWindow(g_popup, SW_SHOW);
     SetForegroundWindow(g_popup);
     RenderAll();
@@ -5221,6 +7974,8 @@ LRESULT CALLBACK PopupProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == 1) {
             KillTimer(w, 1);
             ClosePopup();
+        } else if (wp == 2) {
+            PopupAnimTick(w);
         }
         return 0;
     case WM_CLOSE:
@@ -5235,6 +7990,10 @@ LRESULT CALLBACK PopupProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             g_dragRow = -1;
             g_mouseIn = false;
             g_popupBar = nullptr;
+            KillTimer(w, 2);
+            ReleasePopupSurface();
+            g_popAlpha = 255;
+            g_popAnimating = false;
             RenderAll();
         }
         return 0;
@@ -5248,15 +8007,10 @@ LRESULT CALLBACK PopupProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 // ======================================================================
 // Auto-Ausblenden bei maximiertem Fenster
 // ======================================================================
-// Eine Leiste wird NICHT nur unsichtbar gemacht, sondern zusätzlich per ABM_REMOVE
-// abgemeldet. Nur dann gibt Windows den reservierten Streifen frei und maximierte
-// Fenster nutzen die volle Höhe. Beim Einblenden folgt ABM_NEW und danach die
-// normale PositionAppBar()-Logik (ABM_QUERYPOS / ABM_SETPOS).
-// Invariante: BarWin::hidden == true  <=>  Leiste ist abgemeldet (reserviert nichts).
-// Ausgeblendet heißt: Leiste unsichtbar + ein 2 px hoher, fast durchsichtiger Auslöse-Streifen
-// am Monitorrand. Berührt der Mauszeiger ihn, wird die Leiste wieder angemeldet und
-// eingeblendet ("peek"): das maximierte Fenster rutscht nach unten. Verlässt der Zeiger die
-// Leiste, wird sie erneut abgemeldet und ausgeblendet (das Fenster wächst wieder nach oben).
+// Eine Leiste wird per ABM_REMOVE abgemeldet, damit maximierte Fenster die volle Höhe nutzen.
+// Invariante: BarWin::hidden == true <=> die Leiste ist nicht registriert und reserviert keinen Platz.
+// Berührt der Mauszeiger den Auslöse-Streifen am oberen Rand, erscheint die Leiste als Overlay;
+// das maximierte Fenster bleibt dabei unverändert. Verlässt der Zeiger die Leiste, fährt sie hoch.
 // Der Zustand gilt pro Leiste: ausgeblendet wird nur die Leiste des Monitors, auf dem
 // das maximierte Fenster liegt (passend zur Monitor-Auswahl, es gibt ja nur die
 // vorhandenen Leisten).
@@ -5420,13 +8174,182 @@ double NowMs() {
     return (double)c.QuadPart * 1000.0 / (double)freq.QuadPart;
 }
 
+// ---------------------------------------------------------------------------
+// Shared raw mouse input
+// ---------------------------------------------------------------------------
+// "Push to show" needs the mouse's raw movement, because the pointer stops at
+// the edge of the screen. Windows allows only ONE raw-input registration for
+// the mouse per process, and this mod shares explorer.exe with the other half
+// of the pair ("MacOS Style Dock" and "Top Menu Bar"): registering again
+// silently replaces the other mod's registration, and removing it removes both.
+// That made the two mods break each other's push to show.
+//
+// So they share it. Whoever registers first receives WM_INPUT and passes the
+// movement on to the other mod's window, which asks for it through a "want"
+// flag in a small block of shared memory. A mod never takes over a
+// registration the other one is using, and never removes it while the other
+// still needs it. Each mod still works on its own when the other isn't loaded.
+namespace SharedRaw {
+
+constexpr int kDock = 0, kBar = 1;
+constexpr int kMe = kBar, kPeer = kDock;
+constexpr WCHAR kShareName[] = L"Local\\WindhawkSharedRawMouse_v1";
+constexpr WPARAM kTakeOver = (WPARAM)-1;  // "the registration is free: take it"
+
+struct Block {
+    volatile LONG64 hwnd[2];  // each mod's listener window (0 = not running)
+    volatile LONG want[2];    // 1 = that mod needs the mouse's movement now
+};
+
+HANDLE g_map = nullptr;
+Block* g_block = nullptr;
+
+// Opens (or creates) the shared block; zero-filled when first created.
+Block* Open() {
+    if (!g_block) {
+        g_map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+                                   sizeof(Block), kShareName);
+        if (g_map) {
+            g_block = (Block*)MapViewOfFile(g_map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Block));
+        }
+    }
+    return g_block;
+}
+
+// The message the movement is passed on in: wParam = RAWMOUSE::usFlags,
+// lParam = dx (low word) and dy (high word), or wParam = kTakeOver.
+UINT Msg() {
+    static UINT msg = RegisterWindowMessageW(L"WindhawkSharedRawMouse_Move_v1");
+    return msg;
+}
+
+// The window currently registered for the mouse's raw input, if any.
+HWND Owner() {
+    UINT count = 0;
+    GetRegisteredRawInputDevices(nullptr, &count, sizeof(RAWINPUTDEVICE));
+    if (!count) return nullptr;
+    std::vector<RAWINPUTDEVICE> devices(count);
+    UINT got = GetRegisteredRawInputDevices(devices.data(), &count, sizeof(RAWINPUTDEVICE));
+    if (got == (UINT)-1) return nullptr;
+    for (UINT i = 0; i < got; i++) {
+        if (devices[i].usUsagePage == 0x01 && devices[i].usUsage == 0x02) {
+            return devices[i].hwndTarget;
+        }
+    }
+    return nullptr;
+}
+
+// The other mod's listener window, if it's running.
+HWND PeerWindow() {
+    if (!g_block) return nullptr;
+    HWND w = (HWND)(LONG_PTR)InterlockedCompareExchange64(&g_block->hwnd[kPeer], 0, 0);
+    return w && IsWindow(w) ? w : nullptr;
+}
+
+bool PeerWants() { return g_block && g_block->want[kPeer] && PeerWindow(); }
+
+void RemoveRegistration() {
+    RAWINPUTDEVICE rid{0x01, 0x02, RIDEV_REMOVE, nullptr};
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
+}
+
+// This mod needs the mouse's movement, delivered to `self`. Registers for it,
+// unless `self` (or the other mod) already holds the registration: the other
+// mod then passes the movement on. Safe to call again and again.
+void Acquire(HWND self) {
+    Block* s = Open();
+    if (!s || !self) return;
+    InterlockedExchange64(&s->hwnd[kMe], (LONG64)(LONG_PTR)self);
+    InterlockedExchange(&s->want[kMe], 1);
+    HWND owner = Owner();
+    if (owner && IsWindow(owner) && (owner == self || owner == PeerWindow())) return;
+    RAWINPUTDEVICE rid{0x01, 0x02, RIDEV_INPUTSINK, self};  // also while another window has focus
+    if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+        Wh_Log(L"Raw mouse input failed (%u); push to show falls back to resting", GetLastError());
+    }
+}
+
+// While nobody needs the movement, a registration held by `self` is removed.
+void IdleCheck(HWND self) {
+    if (!g_block || !self || g_block->want[kMe] || PeerWants()) return;
+    if (Owner() == self) RemoveRegistration();
+}
+
+// This mod no longer needs the movement. The registration stays while the
+// other mod still does.
+void Release(HWND self) {
+    if (!g_block) return;
+    InterlockedExchange(&g_block->want[kMe], 0);
+    IdleCheck(self);
+}
+
+// Called regularly while this mod needs the movement: takes the registration
+// again if whoever held it went away (the other mod was unloaded).
+void Ensure(HWND self) {
+    static ULONGLONG last = 0;
+    ULONGLONG now = GetTickCount64();
+    if (now - last < 200) return;
+    last = now;
+    Acquire(self);
+}
+
+// Reads a mouse report out of a WM_INPUT message.
+bool ReadMouse(LPARAM lParam, RAWMOUSE& mouse) {
+    RAWINPUT input;
+    UINT size = sizeof(input);
+    if (GetRawInputData((HRAWINPUT)lParam, RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) ==
+            (UINT)-1 ||
+        input.header.dwType != RIM_TYPEMOUSE) {
+        return false;
+    }
+    mouse = input.data.mouse;
+    return true;
+}
+
+// Passes a movement on to the other mod, if it needs it.
+void Forward(RAWMOUSE const& mouse) {
+    if (!g_block || !g_block->want[kPeer]) return;
+    LONG dx = 0, dy = 0;
+    if (!(mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+        dx = std::clamp<LONG>(mouse.lLastX, -32768, 32767);
+        dy = std::clamp<LONG>(mouse.lLastY, -32768, 32767);
+        if (!dx && !dy) return;  // button or wheel report
+    }
+    if (HWND peer = PeerWindow()) {
+        PostMessageW(peer, Msg(), mouse.usFlags, MAKELPARAM((WORD)(short)dx, (WORD)(short)dy));
+    }
+}
+
+// The mod is going away: leaves the block, and hands the registration to the
+// other mod if it needs it.
+void Shutdown(HWND self) {
+    if (g_block) {
+        InterlockedExchange(&g_block->want[kMe], 0);
+        InterlockedExchange64(&g_block->hwnd[kMe], 0);
+        if (self && Owner() == self) {
+            RemoveRegistration();
+            if (g_block->want[kPeer]) {
+                if (HWND peer = PeerWindow()) PostMessageW(peer, Msg(), kTakeOver, 0);
+            }
+        }
+        UnmapViewOfFile(g_block);
+        g_block = nullptr;
+    }
+    if (g_map) {
+        CloseHandle(g_map);
+        g_map = nullptr;
+    }
+}
+
+}  // namespace SharedRaw
+
 void StopEdgePush() {
     if (g_hwnd) KillTimer(g_hwnd, TIMER_EDGE);
     g_rawBlind = false;
     if (!g_rawOn) return;
-    RAWINPUTDEVICE rid{0x01, 0x02, RIDEV_REMOVE, nullptr};  // Generic Desktop / Mouse
-    RegisterRawInputDevices(&rid, 1, sizeof(rid));
     g_rawOn = false;
+    // Gibt die Registrierung nur frei, wenn die Dock-Mod sie nicht mehr braucht (siehe SharedRaw)
+    SharedRaw::Release(g_hwnd);
 }
 
 // Raw Input läuft nur, solange es eine ausgeblendete (nicht eingeblendete) Leiste gibt
@@ -5439,8 +8362,9 @@ void SyncEdgePush() {
     g_edgePressure = 0;
     g_edgeBar = nullptr;
     if (!need) { StopEdgePush(); return; }
-    RAWINPUTDEVICE rid{0x01, 0x02, RIDEV_INPUTSINK, g_hwnd};
-    RegisterRawInputDevices(&rid, 1, sizeof(rid));
+    // Gemeinsame Raw-Input-Registrierung (siehe SharedRaw): hält die Dock-Mod sie schon, bekommen
+    // wir die Mausbewegung von ihr weitergereicht, statt ihre Registrierung zu überschreiben
+    SharedRaw::Acquire(g_hwnd);
     g_rawOn = true;
     g_rawBlind = false;
     g_lastRawMs = NowMs();
@@ -5462,6 +8386,54 @@ void EnsureTrigger(BarWin* b) {
     SetLayeredWindowAttributes(b->trig, 0, 1, LWA_ALPHA);
     { BOOL off = TRUE; DwmSetWindowAttribute(b->trig, 3, &off, sizeof(off)); }
     ShowWindow(b->trig, SW_SHOWNOACTIVATE);
+}
+
+
+// ---------- Slide-Animation der Leiste ----------
+// Verschiebt nur das Fenster und schneidet den außerhalb des Monitors liegenden Teil per Region ab.
+static void SlideApply(BarWin* b) {
+    RECT mr, wr;
+    if (!b || !b->hwnd || !MonitorRect(b->device, mr) || !GetWindowRect(b->hwnd, &wr)) return;
+    int w = wr.right - wr.left, ht = wr.bottom - wr.top;
+    if (w <= 0 || ht <= 0) return;
+    SetWindowPos(b->hwnd, nullptr, mr.left, mr.top + b->slideOff, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (b->slideOff < 0)
+        SetWindowRgn(b->hwnd, CreateRectRgn(0, -b->slideOff, w, ht), FALSE);
+    else
+        SetWindowRgn(b->hwnd, nullptr, FALSE);
+}
+
+static void SlideTo(BarWin* b, int target, int durMs, bool hideAtEnd) {
+    if (!b || !g_hwnd) return;
+    b->slideFrom = b->slideOff;
+    b->slideTo = target;
+    b->slideStart = GetTickCount64();
+    b->slideDur = durMs < 1 ? 1 : durMs;
+    b->sliding = true;
+    b->slideHideAtEnd = hideAtEnd;
+    SetTimer(g_hwnd, TIMER_SLIDE, 8, nullptr);
+}
+
+static void SlideTick() {
+    bool any = false;
+    ULONGLONG now = GetTickCount64();
+    for (auto b : g_bars) {
+        if (!b->sliding) continue;
+        double t = (double)(now - b->slideStart) / (double)b->slideDur;
+        if (t > 1.0) t = 1.0;
+        double e = 1.0 - std::pow(1.0 - t, 3.0);  // ease-out cubic
+        b->slideOff = (int)std::lround(b->slideFrom + (b->slideTo - b->slideFrom) * e);
+        SlideApply(b);
+        if (t >= 1.0) {
+            b->sliding = false;
+            if (b->slideHideAtEnd && b->hidden && !b->peek)
+                ShowWindow(b->hwnd, SW_HIDE);
+        } else {
+            any = true;
+        }
+    }
+    if (!any) KillTimer(g_hwnd, TIMER_SLIDE);
 }
 
 // Schleier: Beim Ausblenden bleibt die Leiste zunächst schwarz sichtbar (der Platz ist schon frei),
@@ -5549,14 +8521,22 @@ void VeilTick() {
         }
         if (done) {
             b->veil = false;
-            if (b->hidden && !b->peek) ShowWindow(b->hwnd, SW_HIDE);
-            else { ApplyAccent(b->hwnd); Render(b->hwnd); }  // Effekt wiederherstellen
+            if (b->hidden && !b->peek) {
+                RECT bwr{};
+                if (GetWindowRect(b->hwnd, &bwr))
+                    SlideTo(b, -(bwr.bottom - bwr.top), 220, true);
+                else
+                    ShowWindow(b->hwnd, SW_HIDE);
+            } else {
+                ApplyAccent(b->hwnd);
+                Render(b->hwnd);
+            }  // Effekt wiederherstellen
         } else any = true;
     }
     if (!any) KillTimer(g_hwnd, TIMER_VEIL);
 }
 
-// Ausgeblendete Leiste einblenden und dabei wieder AppBar-Platz reservieren
+// Ausgeblendete Leiste per Maus als Overlay einblenden (ohne AppBar-Platz zu reservieren).
 void RevealBar(BarWin* b) {
     if (!b || !b->hidden || b->peek) return;
     if (BarZOrder() == HWND_BOTTOM) return;  // Vollbild-App: nicht darüber einblenden
@@ -5565,14 +8545,16 @@ void RevealBar(BarWin* b) {
     b->veil = false;
     b->peekOutside = 0;
     if (b->trig) ShowWindow(b->trig, SW_HIDE);
-    CurtainShow(b, 700);  // ZUERST den Vorhang setzen, dann Platz reservieren: keine Lücke mit Hintergrundbild
-    AppBarRegister(h);    // Platz wieder reservieren → maximiertes Fenster rutscht nach unten
-    PositionAppBar(h);    // peek ist gesetzt → normaler Weg mit ABM_QUERYPOS / ABM_SETPOS
+    PositionAppBar(h);  // hidden bleibt true: die Leiste liegt als Overlay am oberen Rand
+    RECT wr{};
+    if (!IsWindowVisible(h) && GetWindowRect(h, &wr))
+        b->slideOff = -(wr.bottom - wr.top);
+    SlideApply(b);
     ApplyAccent(h);
-    Render(h);
     SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     ShowWindow(h, SW_SHOWNOACTIVATE);
-    SetTimer(g_hwnd, TIMER_GAP, 40, nullptr);  // erhöhte Fenster nachziehen (siehe FixGapProc)
+    Render(h);  // erst nach dem Anzeigen rendern
+    SlideTo(b, 0, 180, false);
     SetTimer(g_hwnd, TIMER_PEEK, 100, nullptr);
     SyncEdgePush();
 }
@@ -5582,11 +8564,16 @@ void ConcealBar(BarWin* b) {
     QuiesceBar(b->hwnd);
     b->peek = false;
     b->peekOutside = 0;
-    BeginVeil(b);               // ZUERST Vorhang + schwarze Leiste, dann Platz freigeben
-    AppBarUnregister(b->hwnd);  // Platz wieder freigeben → Fenster wächst nach oben
-    SetTimer(g_hwnd, TIMER_GAP, 16, nullptr);  // sofort nachziehen, falls die App nicht selbst reagiert
+    RECT wr{};
+    if (GetWindowRect(b->hwnd, &wr))
+        SlideTo(b, -(wr.bottom - wr.top), 160, true);
+    else
+        ShowWindow(b->hwnd, SW_HIDE);
     EnsureTrigger(b);  // nur bei Stärke 0
-    if (b->trig) ShowWindow(b->trig, SW_SHOWNOACTIVATE);
+    if (b->trig) {
+        SetWindowPos(b->trig, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
     SyncEdgePush();
 }
 
@@ -5600,8 +8587,11 @@ void PeekTick() {
     bool startOpen = IsStartMenuWindow(GetForegroundWindow());
     for (auto b : g_bars) {
         if (!b->peek) continue;
-        RECT r;
-        GetWindowRect(b->hwnd, &r);
+        RECT r, bwr{};
+        if (GetWindowRect(b->hwnd, &bwr) && MonitorRect(b->device, r))
+            r.bottom = r.top + (bwr.bottom - bwr.top);
+        else
+            r = bwr;
         bool keep = PtInRect(&r, pt) || (g_popup && g_popupBar == b->hwnd) || startOpen;
         if (keep) b->peekOutside = 0;
         else if (!b->peekOutside) b->peekOutside = now;
@@ -5621,7 +8611,7 @@ BarWin* FindEdgeBar(POINT pt) {
     for (auto b : g_bars) {
         if (!b->hidden || b->peek || !b->hwnd) continue;
         RECT r;
-        GetWindowRect(b->hwnd, &r);  // ausgeblendete Leiste bleibt am Monitorrand positioniert
+        if (!MonitorRect(b->device, r)) continue;  // Fenster kann wegen der Animation oberhalb des Monitors liegen
         if (pt.x < r.left || pt.x >= r.right || pt.y > r.top) continue;
         if (MonitorFromPoint(POINT{pt.x, r.top - 1}, MONITOR_DEFAULTTONULL)) continue;  // Monitor darüber
         return b;
@@ -5679,6 +8669,7 @@ static bool IsWindowElevated(HWND w) {
 
 void EdgePollTick() {
     if (!g_rawOn || g_s.edgePush <= 0) return;
+    SharedRaw::Ensure(g_hwnd);  // z. B. wenn die Dock-Mod entladen wurde
     POINT pt;
     if (!GetCursorPos(&pt)) return;
     double now = NowMs();
@@ -5718,14 +8709,11 @@ void EdgePollTick() {
     }
 }
 
-// Raw-Input-Maus (nur registriert, solange eine Leiste ausgeblendet und edgePush > 0 ist)
-void HandleRawMouse(HRAWINPUT hri) {
-    if (g_s.edgePush <= 0) return;
-    RAWINPUT ri;
-    UINT sz = sizeof(ri);
-    if (GetRawInputData(hri, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == (UINT)-1 ||
-        ri.header.dwType != RIM_TYPEMOUSE)
-        return;
+// Mausbewegung am Rand (nur solange eine Leiste ausgeblendet und edgePush > 0 ist). Sie kommt
+// entweder aus dem eigenen Raw Input oder – hält die Dock-Mod die Registrierung – von ihr
+// weitergereicht (siehe SharedRaw).
+void HandleRawMove(USHORT flags, LONG dy) {
+    if (!g_rawOn || g_s.edgePush <= 0) return;
     g_lastRawMs = NowMs();  // Raw Input kommt an → kein UIPI-Problem
     g_rawBlind = false;
     POINT pt;
@@ -5749,12 +8737,11 @@ void HandleRawMouse(HRAWINPUT hri) {
     g_edgePressure -= dt * thr / 1000.0;  // Druck lässt nach, wenn man nicht weiterdrückt
     if (g_edgePressure < 0) g_edgePressure = 0;
 
-    const RAWMOUSE& m = ri.data.mouse;
-    if (m.usFlags & MOUSE_MOVE_ABSOLUTE)
+    if (flags & MOUSE_MOVE_ABSOLUTE)
         g_edgePressure += (dt < 50.0 ? dt : 50.0) * 0.25;  // absolute Geräte (RDP …): Verweilen am Rand zählt zeitbasiert
-    else if (m.lLastY < 0)
-        g_edgePressure += (double)(-m.lLastY);  // Bewegung nach oben gegen den Rand
-    else if (m.lLastY > 0)
+    else if (dy < 0)
+        g_edgePressure += (double)(-dy);  // Bewegung nach oben gegen den Rand
+    else if (dy > 0)
         g_edgePressure = 0;  // Zeiger bewegt sich vom Rand weg
 
     if (g_edgePressure >= thr) {
@@ -5762,6 +8749,15 @@ void HandleRawMouse(HRAWINPUT hri) {
         g_edgeBar = nullptr;
         RevealBar(edge);  // sofort einblenden
     }
+}
+
+// WM_INPUT: diese Mod hält die Raw-Input-Registrierung der Maus
+void HandleRawMouse(HRAWINPUT hri) {
+    RAWMOUSE m;
+    if (!SharedRaw::ReadMouse((LPARAM)hri, m)) return;
+    SharedRaw::Forward(m);  // die Dock-Mod braucht die Bewegung vielleicht auch
+    HandleRawMove(m.usFlags, m.lLastY);
+    SharedRaw::IdleCheck(g_hwnd);  // braucht sie niemand mehr: Registrierung freigeben
 }
 
 // Auslöse-Streifen (nur bei Stärke 0): Berühren des Rands blendet die Leiste ohne Verzögerung ein
@@ -5832,11 +8828,7 @@ BOOL CALLBACK FixGapProc(HWND w, LPARAM) {
     if (FAILED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &fb, sizeof(fb))) || !GetWindowRect(w, &wr))
         return TRUE;
     bool elevated = IsElevatedWindow(w);
-    if (bar->peek) {
-        // Leiste eingeblendet: ein erhöhtes Fenster ragt evtl. noch unter die Leiste
-        if (elevated && mi.rcWork.top - fb.top > 2) NudgeWorkArea(mi.rcWork);
-        return TRUE;
-    }
+    if (bar->peek) return TRUE;  // Overlay: Fenster werden nicht verschoben
     int gap = fb.top - mi.rcWork.top;
     if (gap <= 2) return TRUE;
     if (elevated) {
@@ -5859,31 +8851,40 @@ void SetBarHidden(BarWin* b, bool hide) {
     HWND h = b->hwnd;
     if (hide) {
         QuiesceBar(h);
+        b->sliding = false;       // vorherige Animation abbrechen
+        b->slideHideAtEnd = false;
+        b->slideOff = 0;
+        SetWindowRgn(h, nullptr, FALSE);
         b->hidden = true;
         b->peek = false;
-        BeginVeil(b);          // ZUERST Vorhang + schwarze Leiste, dann Platz freigeben (kein Aufblitzen)
-        AppBarUnregister(h);   // Bereich freigeben → maximierte Fenster wachsen nach oben
-        EnsureTrigger(b);      // Einblenden per Maus am oberen Rand
-        SetTimer(g_hwnd, TIMER_GAP, 16, nullptr);  // Lücke oben schnell schließen (siehe FixMaxGaps)
+        BeginVeil(b);             // erst Vorhang + schwarze Leiste, dann Platz freigeben
+        AppBarUnregister(h);
+        EnsureTrigger(b);
+        SetTimer(g_hwnd, TIMER_GAP, 16, nullptr);
     } else {
         if (b->trig) {
             DestroyWindow(b->trig);
             b->trig = nullptr;
         }
-        bool wasPeek = b->peek;  // eingeblendete Leiste ist bereits angemeldet
+        b->sliding = false;
+        b->slideHideAtEnd = false;
         b->hidden = false;
         b->veil = false;
         b->peek = false;
         b->peekOutside = 0;
-        if (!wasPeek) {
-            CurtainShow(b, 700);  // Fenster rutscht nach unten: Lücke schwarz statt Hintergrundbild
-            AppBarRegister(h);    // genau einmal anmelden
-        }
-        PositionAppBar(h);     // ABM_QUERYPOS + ABM_SETPOS, wie gewohnt
+        CurtainShow(b, 700);       // окно опускается: закрываем возможную щель чёрным занавесом
+        AppBarRegister(h);         // peek не регистрируется как AppBar, поэтому регистрация нужна один раз
+        PositionAppBar(h);
         ApplyAccent(h);
-        Render(h);
         SetWindowPos(h, BarZOrder(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        RECT wr{};
+        GetWindowRect(h, &wr);
+        int start = IsWindowVisible(h) ? b->slideOff : -(wr.bottom - wr.top);
+        b->slideOff = start;
+        SlideApply(b);
         ShowWindow(h, SW_SHOWNOACTIVATE);
+        Render(h);
+        if (start < 0) SlideTo(b, 0, 200, false);
     }
     SyncEdgePush();
 }
@@ -5940,7 +8941,17 @@ void SyncLocationHook() {
 // Aufgerufen bei Vordergrundwechsel, Fenster-Statusänderung, Einstellungsänderung,
 // Monitor-Änderung und beim Start.
 void UpdateAutoHideState() {
+    PERF();
     if (!g_hwnd) return;
+    {   // coalesce event bursts (EVENT_OBJECT_LOCATIONCHANGE floods from fullscreen apps/games)
+        static ULONGLONG s_last = 0;
+        ULONGLONG now = GetTickCount64();
+        if (now - s_last < 50) {
+            SetTimer(g_hwnd, TIMER_AUTOHIDE, 60, nullptr);
+            return;
+        }
+        s_last = now;
+    }
     std::vector<std::wstring> devs = MaximizedMonitorDevices();
     SyncLocationHook();
     for (auto b : g_bars) {
@@ -5967,6 +8978,7 @@ void ScheduleAutoHideCheck() {
 }
 
 void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD, HWND w, LONG, LONG, DWORD, DWORD) {
+    PERF();
     if (!w || !g_hwnd) return;
     // Eigene Fenster (Menüs, Einstellungen, Dialoge) ignorieren.
     if (GetWindowThreadProcessId(w, nullptr) == GetCurrentThreadId()) return;
@@ -5982,7 +8994,13 @@ void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD, HWND w, LONG, LONG, DWORD, DWOR
     if (IsTaskbarWindow(w) || IsTransientShellUi(w))
         return;
 
+    // Focus can land on a child control. The menu belongs to the root top-level window,
+    // so normalize to that HWND before probing/hiding the native menu bar.
+    HWND menuHost = GetAncestor(w, GA_ROOT);
+    if (menuHost && IsWindow(menuHost)) w = menuHost;
     g_lastFg = w;
+    // Native menus are detached in the owning process; Explorer only reads
+    // the HMENU published asynchronously by that process.
     g_appName = IsExplorerWindow(w) ? std::wstring(L"Explorer") : GetAppName(w);
     UpdateAppMenuTitles(w);
     g_agFg = w;
@@ -6017,6 +9035,25 @@ void ShowContextMenu(HWND h) {
     }
 }
 
+// Medien-Tasten der Leiste
+bool IsMediaAct(Action a) { return a == ACT_MEDIA_PREV || a == ACT_MEDIA_PLAY || a == ACT_MEDIA_NEXT; }
+
+bool HandleMediaClick(Action a) {
+    if (!IsMediaAct(a)) return false;
+    ClosePopup();
+    WORD vk = a == ACT_MEDIA_PREV ? VK_MEDIA_PREV_TRACK
+            : a == ACT_MEDIA_NEXT ? VK_MEDIA_NEXT_TRACK : VK_MEDIA_PLAY_PAUSE;
+    PressCombo({vk});
+    if (a == ACT_MEDIA_PLAY) {  // Symbol sofort umschalten, der echte Zustand folgt nach kurzer Zeit
+        ULONGLONG now = GetTickCount64();
+        if (g_st.playing) { g_st.playing = false; g_st.lastSound = 0; }
+        else { g_st.playing = true; g_st.lastSound = now; g_st.lastPlay = now; }
+        g_st.holdUntil = now + 1500;
+        RenderAll();
+    }
+    return true;
+}
+
 // Verhalten ohne eigene Menüs (Windows-Flyouts)
 void LegacyAction(HWND h, Action a) {
     switch (a) {
@@ -6024,6 +9061,7 @@ void LegacyAction(HWND h, Action a) {
     case ACT_CLOCK:   PressCombo({VK_LWIN, 'N'}); break;
     case ACT_BATTERY:
     case ACT_WIFI:
+    case ACT_OUTPUT:
     case ACT_VOLUME:  PressCombo({VK_LWIN, 'A'}); break;
     case ACT_SYSTEM:  Run(L"taskmgr.exe"); break;
     case ACT_KBD:     PressCombo({VK_LWIN, VK_SPACE}); break;
@@ -6075,7 +9113,8 @@ LRESULT CALLBACK BarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: {
         const Hit* hit = HitAt(h, (short)LOWORD(lp));
         Action a = hit ? hit->act : ACT_NONE;
-        if (!g_s.customMenus) {
+        if (HandleMediaClick(a)) return 0;
+        if (!g_s.customMenus && !(g_s.hideNativeMenus && a == ACT_APPMENU)) {
             LegacyAction(h, a);
             return 0;
         }
@@ -6102,15 +9141,16 @@ LRESULT CALLBACK BarProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         Action a = hit ? hit->act : ACT_NONE;
         if (g_popup) {
             // Nur im Überfahren-Modus wechselt ein offenes Menü beim Drüberfahren
-            if (g_s.menuOnHover && g_dragRow < 0 && a != ACT_NONE && a != ACT_SEARCH &&
+            if (g_s.menuOnHover && g_dragRow < 0 && a != ACT_NONE && a != ACT_SEARCH && !IsMediaAct(a) &&
                 (a != g_popupAct || g_popupBar != h || hit->idx != g_menuIdx)) {
                 g_menuIdx = hit->idx;
                 OpenPopup(h, a, hit->l, hit->r);
             }
-        } else if (g_s.customMenus && g_s.menuOnHover && a != g_hoverAct) {
+        } else if ((g_s.customMenus || (g_s.hideNativeMenus && a == ACT_APPMENU)) &&
+                   g_s.menuOnHover && a != g_hoverAct) {
             g_hoverAct = a;
             KillTimer(h, TIMER_HOVER);
-            if (a != ACT_NONE && a != ACT_SEARCH) SetTimer(h, TIMER_HOVER, 200, nullptr);
+            if (a != ACT_NONE && a != ACT_SEARCH && !IsMediaAct(a)) SetTimer(h, TIMER_HOVER, 200, nullptr);
         }
         return 0;
     }
@@ -6188,8 +9228,8 @@ BarWin* CreateBar(const MonInfo& m) {
         DwmSetWindowAttribute(b->hwnd, 3, &off, sizeof(off));
     }
     ApplyAccent(b->hwnd);
-    Render(b->hwnd);          // bei ausgeblendeten Leisten ein No-op
     if (!b->hidden) ShowWindow(b->hwnd, SW_SHOWNOACTIVATE);
+    Render(b->hwnd);          // bei ausgeblendeten Leisten ein No-op; visible bars render after show
     return b;
 }
 
@@ -6201,11 +9241,14 @@ void DestroyBar(BarWin* b) {
     if (b->trig) DestroyWindow(b->trig);
     if (b->curtain) DestroyWindow(b->curtain);
     if (b->hwnd) DestroyWindow(b->hwnd);
+    b->renderBlack.Reset();
+    b->renderWhite.Reset();
     delete b;
 }
 
 // Leisten passend zur Monitor-Auswahl anlegen bzw. entfernen
 void SyncBars() {
+    PERF();
     std::vector<MonInfo> mons = ListMonitors();
     if (mons.empty()) return;
     std::vector<MonInfo> targets;
@@ -6235,10 +9278,51 @@ void SyncBars() {
 
 // ---------- unsichtbares Steuerfenster (Timer, Systemmeldungen) ----------
 LRESULT CALLBACK CtrlProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TMB_NATIVE_MENU) {
+        HWND target = (HWND)wp;
+        HMENU menu = (HMENU)lp;
+        if (target) {
+            if (menu && IsWindow(target) && IsMenu(menu)) g_hiddenMenus[target] = menu;
+            else g_hiddenMenus.erase(target);
+            if (target == g_lastFg) {
+                UpdateAppMenuTitles(target);
+                RequestRender();
+            }
+        }
+        return 0;
+    }
+    if (msg == SharedRaw::Msg()) {
+        // Mausbewegung, von der Dock-Mod weitergereicht (siehe SharedRaw)
+        if (wp == SharedRaw::kTakeOver) {
+            if (g_rawOn) SharedRaw::Acquire(h);
+        } else {
+            HandleRawMove((USHORT)wp, (LONG)(short)HIWORD(lp));
+        }
+        return 0;
+    }
     switch (msg) {
+    case WM_TMB_RENDER:
+        g_renderPending = false;
+        RenderAll();
+        return 0;
+    case WM_TMB_STATUS:
+        InterlockedExchange(&g_pollPosted, 0);
+        ApplySlowStatus();
+        if (BarSignature() != g_lastBarSig) RequestRender();
+        if (g_popup && (g_popupAct == ACT_WIFI || g_popupAct == ACT_BLUETOOTH ||
+                        g_popupAct == ACT_CONTROL || g_popupAct == ACT_SYSTEM)) {
+            const ULONGLONG sig = PopupSignature();
+            if (sig != g_lastPopupSig) {
+                g_lastPopupSig = sig;
+                g_lastPopupRefreshTick = GetTickCount64();
+                PopupRefresh();
+            }
+        }
+        return 0;
     case WM_TIMER:
         if (wp == TIMER_TICK) {
             Refresh();
+            TickNativeMenus();
         } else if (wp == TIMER_TRAY) {
             KillTimer(h, TIMER_TRAY);
             PressCombo({VK_RETURN});
@@ -6259,6 +9343,8 @@ LRESULT CALLBACK CtrlProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             EdgePollTick();
         } else if (wp == TIMER_PEEK) {
             PeekTick();
+        } else if (wp == TIMER_SLIDE) {
+            SlideTick();
         } else if (wp == TIMER_AUTOHIDE) {
             UpdateAutoHideState();  // verwaltet den Timer selbst (zyklisch, solange aktiv)
         } else if (wp == TIMER_SYNC) {
@@ -6301,13 +9387,27 @@ LRESULT CALLBACK CtrlProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (IsEqualGUID(ps->PowerSetting, kGuidPowerSaving)) g_saverNotif[0] = v != 0;
                 else if (IsEqualGUID(ps->PowerSetting, kGuidEnergySaver)) g_saverNotif[1] = v != 0;
                 UpdateStatus();
-                RenderAll();
+                RequestRender();
             }
         } else if (wp == PBT_APMPOWERSTATUSCHANGE || wp == PBT_APMRESUMEAUTOMATIC) {
             UpdateStatus();
-            RenderAll();
+            RequestRender();
+            if (wp == PBT_APMRESUMEAUTOMATIC) PollKick();  // nach dem Aufwachen WLAN/BT neu lesen
         }
         return TRUE;
+    case WM_HOTKEY:
+        if (wp == HOTKEY_OUTPUT) CycleOutputDevice();
+        return 0;
+    case WM_CYCLE_OUTPUT:
+        CycleOutputDevice();
+        return 0;
+    case WM_TOUCHPAD_TOGGLE: {
+        ToggleTouchpad();
+        bool on = TouchpadIsOn();
+        ShowOutputOsd(8, on ? T(L"Touchpad ein") : T(L"Touchpad aus"), 0, 0);
+        if (g_popup) PopupRefresh();
+        return 0;
+    }
     case WM_INPUT:
         HandleRawMouse((HRAWINPUT)lp);
         break;  // DefWindowProc räumt die Raw-Input-Daten auf
@@ -6328,12 +9428,17 @@ LRESULT CALLBACK CtrlProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE:
         // Monitor angesteckt/abgesteckt/umgestellt – kurz warten, bis Windows fertig ist
-        SetTimer(h, TIMER_SYNC, 800, nullptr);
+        SetTimer(h, TIMER_SYNC, 400, nullptr);
         return 0;
     case WM_DESTROY:
+        ShowAllNativeMenus();  // native Menüleisten aller Apps wiederherstellen
         for (auto& n : g_psn) if (n) { UnregisterPowerSettingNotification(n); n = nullptr; }
+        if (g_hotkeyReg) { UnregisterHotKey(h, HOTKEY_OUTPUT); g_hotkeyReg = false; }
+        if (g_kbHook) { UnhookWindowsHookEx(g_kbHook); g_kbHook = nullptr; }
         StopEdgePush();
+        SharedRaw::Shutdown(h);  // übergibt die Registrierung ggf. an die Dock-Mod
         ClosePopup();
+        if (g_osd) { DestroyWindow(g_osd); g_osd = nullptr; }
         if (g_settingsWnd) DestroyWindow(g_settingsWnd);
         KillTimer(h, TIMER_TICK);
         while (!g_bars.empty()) DestroyBar(g_bars.back());
@@ -6365,8 +9470,6 @@ DWORD WINAPI BarThread(LPVOID) {
     Gdiplus::GdiplusStartup(&gdipToken, &gdipInput, nullptr);
     CoCreateInstance(kCLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL,
                      kIID_IMMDeviceEnumerator, (void**)&g_audioEnum);
-    CoCreateInstance(kCLSID_NetworkListManager, nullptr, CLSCTX_ALL,
-                     kIID_INetworkListManager, (void**)&g_nlm);
 
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
@@ -6402,6 +9505,13 @@ DWORD WINAPI BarThread(LPVOID) {
     pc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassExW(&pc);
 
+    WNDCLASSEXW oc{sizeof(oc)};  // Umschalt-Anzeige
+    oc.lpfnWndProc = OsdProc;
+    oc.hInstance = inst;
+    oc.lpszClassName = kOsdClass;
+    oc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassExW(&oc);
+
     WNDCLASSEXW tc{sizeof(tc)};  // Auslöse-Streifen für das Einblenden per Maus
     tc.lpfnWndProc = TrigProc;
     tc.hInstance = inst;
@@ -6419,12 +9529,18 @@ DWORD WINAPI BarThread(LPVOID) {
         g_psn[1] = RegisterPowerSettingNotification(g_hwnd, &kGuidEnergySaver, DEVICE_NOTIFY_WINDOW_HANDLE);
         g_lastFg = GetForegroundWindow();
         g_agFg = IsTransientShellUi(g_lastFg) ? nullptr : g_lastFg;  // Startzustand fürs Auto-Ausblenden
+        SyncNativeMenus(true);  // nur bekannten Zustand bereinigen; Prozess-Hooks erfassen Fenster selbst
         g_appName = GetAppName(g_lastFg);
         UpdateAppMenuTitles(g_lastFg);
         UpdateStatus();
+        if (!StartStatusPoller(g_hwnd))
+            Wh_Log(L"[Top Menu Bar] Could not start the background status poller; slow status items will remain unavailable");
+        PublishPollDemand();
+        PollKick();
         SyncBars();  // CreateBar() berücksichtigt den Auto-Ausblenden-Zustand schon beim Anlegen
         UpdateAutoHideState();  // installiert nur noch den Positions-Hook (Leisten sind bereits korrekt)
         UpdateTriggers();       // registriert Raw Input, falls beim Start schon eine Leiste ausgeblendet ist
+        SyncHotkey();
         SetTimer(g_hwnd, TIMER_TICK, 500, nullptr);
         InstallTrayHook();
         if (WaitForSingleObject(g_stop, 0) == WAIT_OBJECT_0) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
@@ -6437,6 +9553,7 @@ DWORD WINAPI BarThread(LPVOID) {
         }
     }
 
+    StopStatusPoller();  // vor dem Zuruecksetzen von g_hwnd: der Poller postet an das Steuerfenster
     RemoveTrayHook();
     if (g_hook) { UnhookWinEvent(g_hook); g_hook = nullptr; }
     if (g_locHook) { UnhookWinEvent(g_locHook); g_locHook = nullptr; }
@@ -6447,10 +9564,14 @@ DWORD WINAPI BarThread(LPVOID) {
     UnregisterClassW(kPopupClass, inst);
     UnregisterClassW(kCtrlClass, inst);
     UnregisterClassW(kTrigClass, inst);
+    UnregisterClassW(kOsdClass, inst);
 
     if (g_wlan) { WlanCloseHandle(g_wlan, nullptr); g_wlan = nullptr; }
+    if (g_audioEndpoint) { g_audioEndpoint->Release(); g_audioEndpoint = nullptr; }
+    if (g_audioDevice) { g_audioDevice->Release(); g_audioDevice = nullptr; }
+    g_audioDeviceId.clear();
     if (g_audioEnum) { g_audioEnum->Release(); g_audioEnum = nullptr; }
-    if (g_nlm) { g_nlm->Release(); g_nlm = nullptr; }
+    ReleaseLogoDrawSurface();
     g_logoMask.clear();
     g_logoSize = 0;
     if (gdipToken) Gdiplus::GdiplusShutdown(gdipToken);
@@ -6459,17 +9580,698 @@ DWORD WINAPI BarThread(LPVOID) {
 }
 
 // ======================================================================
+// Per-application native-menu hooks
+// ======================================================================
+// The top bar itself lives in explorer.exe. Calling SetMenu on a foreign HWND
+// from Explorer is not enough: the target application can call SetMenu again
+// and its own GetMenu() calls would see NULL. Therefore this small part is also
+// loaded into each target process and hooks that process' own USER32 calls.
+
+namespace ProcessNativeMenus {
+
+using SetMenuFn = BOOL (WINAPI*)(HWND, HMENU);
+using GetMenuFn = HMENU (WINAPI*)(HWND);
+using CreateWindowExWFn = HWND (WINAPI*)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int,
+                                         int, int, HWND, HMENU, HINSTANCE, LPVOID);
+using CreateWindowExAFn = HWND (WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int,
+                                         int, int, HWND, HMENU, HINSTANCE, LPVOID);
+
+static SetMenuFn g_setMenu = nullptr;
+static GetMenuFn g_getMenu = nullptr;
+static CreateWindowExWFn g_createWindowExW = nullptr;
+static CreateWindowExAFn g_createWindowExA = nullptr;
+static SRWLOCK g_lock = SRWLOCK_INIT;
+static std::unordered_map<HWND, HMENU> g_menus;
+static std::unordered_set<HWND> g_pendingNotify;
+static HANDLE g_stop = nullptr;
+static HANDLE g_ready = nullptr;
+static HANDLE g_thread = nullptr;
+static DWORD g_monitorThreadId = 0;
+static HWINEVENTHOOK g_windowEventHook = nullptr;
+static HWND g_lastControl = nullptr;
+static thread_local HMENU g_pendingCreateMenu = nullptr;
+
+// Thread message used to move WinEvent processing out of the callback.
+static constexpr UINT WM_TMB_PROCESS_NATIVE_WINDOW_EVENT = WM_APP + 0x53B;
+
+static bool IsCurrentProcessTopLevel(HWND w) {
+    if (!w || !IsWindow(w)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) return false;
+    LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
+    LONG_PTR exStyle = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (style & WS_CHILD) return false;
+    if (exStyle & WS_EX_TOOLWINDOW) return false;
+    if (GetWindow(w, GW_OWNER)) return false;
+    return true;
+}
+
+static bool FeatureEnabled() {
+    if (g_sharedNativeMenuState) {
+        return InterlockedCompareExchange(
+            (volatile LONG*)&g_sharedNativeMenuState->enabled, 0, 0) != 0;
+    }
+    return Wh_GetIntValue(L"hideNativeMenus", 0) != 0 &&
+           Wh_GetIntValue(L"appMenus", 1) != 0;
+}
+
+static bool CurrentProcessExcluded() {
+    wchar_t listBuf[512] = L"";
+    Wh_GetStringValue(L"hideExclude", listBuf, ARRAYSIZE(listBuf));
+    std::wstring list = listBuf;
+    if (list.empty()) return false;
+
+    wchar_t path[MAX_PATH] = L"";
+    GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    const wchar_t* base = wcsrchr(path, L'\\');
+    std::wstring exe = base ? base + 1 : path;
+    if (exe.empty()) return false;
+    std::wstring noExt = exe;
+    if (noExt.size() > 4 && _wcsicmp(noExt.c_str() + noExt.size() - 4, L".exe") == 0)
+        noExt.resize(noExt.size() - 4);
+
+    size_t pos = 0;
+    while (pos <= list.size()) {
+        size_t end = list.find_first_of(L";,", pos);
+        if (end == std::wstring::npos) end = list.size();
+        std::wstring item = list.substr(pos, end - pos);
+        size_t first = item.find_first_not_of(L" \t");
+        size_t last = item.find_last_not_of(L" \t");
+        if (first == std::wstring::npos) item.clear();
+        else item = item.substr(first, last - first + 1);
+        if (!item.empty() && (_wcsicmp(item.c_str(), exe.c_str()) == 0 ||
+                              _wcsicmp(item.c_str(), noExt.c_str()) == 0))
+            return true;
+        if (end == list.size()) break;
+        pos = end + 1;
+    }
+    return false;
+}
+
+static void RefreshFrame(HWND w) {
+    if (!w || !IsWindow(w)) return;
+    SetWindowPos(w, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                 SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+    DrawMenuBar(w);
+    RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+static bool SendMenuToExplorer(HWND target, HMENU menu) {
+    HWND control = FindWindowW(kCtrlClass, nullptr);
+    if (!control) return false;
+    // Async delivery avoids blocking an application's UI thread while it is
+    // inside SetMenu/GetMenu. The monitor retries if posting fails.
+    return PostMessageW(control, WM_TMB_NATIVE_MENU, (WPARAM)target, (LPARAM)menu) != FALSE;
+}
+
+static void NotifyExplorer(HWND target, HMENU menu) {
+    if (!SendMenuToExplorer(target, menu)) {
+        AcquireSRWLockExclusive(&g_lock);
+        g_pendingNotify.insert(target);
+        ReleaseSRWLockExclusive(&g_lock);
+    } else {
+        AcquireSRWLockExclusive(&g_lock);
+        g_pendingNotify.erase(target);
+        ReleaseSRWLockExclusive(&g_lock);
+    }
+}
+
+static void RememberAlreadyDetached(HWND w, HMENU menu) {
+    if (!menu || !IsMenu(menu) || !IsCurrentProcessTopLevel(w)) return;
+    if (!FeatureEnabled() || CurrentProcessExcluded()) return;
+    AcquireSRWLockExclusive(&g_lock);
+    g_menus[w] = menu;
+    ReleaseSRWLockExclusive(&g_lock);
+    RefreshFrame(w);
+    NotifyExplorer(w, menu);
+    Wh_Log(L"[Top Menu Bar] Native menu %p withheld from HWND %p in PID %lu",
+           menu, w, GetCurrentProcessId());
+}
+
+static void RememberAndDetach(HWND w, HMENU menu) {
+    if (!menu || !IsMenu(menu) || !IsCurrentProcessTopLevel(w)) return;
+    if (!FeatureEnabled() || CurrentProcessExcluded()) return;
+
+    // Store before SetMenu(NULL), so GetMenu() from the application keeps
+    // returning its original menu even after the visible menu bar is removed.
+    AcquireSRWLockExclusive(&g_lock);
+    g_menus[w] = menu;
+    ReleaseSRWLockExclusive(&g_lock);
+
+    if (!g_setMenu || !g_setMenu(w, nullptr)) {
+        AcquireSRWLockExclusive(&g_lock);
+        auto it = g_menus.find(w);
+        if (it != g_menus.end() && it->second == menu) g_menus.erase(it);
+        ReleaseSRWLockExclusive(&g_lock);
+        return;
+    }
+
+    RefreshFrame(w);
+    NotifyExplorer(w, menu);
+    Wh_Log(L"[Top Menu Bar] Detached native menu %p from HWND %p in PID %lu",
+           menu, w, GetCurrentProcessId());
+}
+
+static HMENU GetRememberedMenu(HWND w) {
+    HMENU detached = nullptr;
+    AcquireSRWLockShared(&g_lock);
+    auto it = g_menus.find(w);
+    if (it != g_menus.end()) detached = it->second;
+    ReleaseSRWLockShared(&g_lock);
+    return detached && IsMenu(detached) ? detached : nullptr;
+}
+
+static HMENU WINAPI GetMenuHook(HWND w) {
+    if (!w) return nullptr;
+    HMENU remembered = GetRememberedMenu(w);
+
+    // When CreateWindowEx receives an explicit menu, it is stripped before
+    // the HWND is created. During synchronous create messages, return that
+    // pending handle even if the window class also has a default menu.
+    if (g_pendingCreateMenu && IsCurrentProcessTopLevel(w) &&
+        GetWindowThreadProcessId(w, nullptr) == GetCurrentThreadId() &&
+        IsMenu(g_pendingCreateMenu))
+        return remembered ? remembered : g_pendingCreateMenu;
+
+    // If an app bypasses SetMenuHook and installs a replacement, prefer the
+    // real attached menu over an older cached handle.
+    HMENU attached = g_getMenu ? g_getMenu(w) : nullptr;
+    if (attached) return attached;
+    return remembered;
+}
+
+static BOOL WINAPI SetMenuHook(HWND w, HMENU menu) {
+    if (menu && FeatureEnabled() && !CurrentProcessExcluded() &&
+        IsCurrentProcessTopLevel(w) && IsMenu(menu)) {
+        // Store first: SetMenu(NULL) can synchronously trigger non-client
+        // recalculation, during which the app may call GetMenu again.
+        AcquireSRWLockExclusive(&g_lock);
+        g_menus[w] = menu;
+        ReleaseSRWLockExclusive(&g_lock);
+
+        // Do not attach it even momentarily. The original application still
+        // sees it through GetMenuHook().
+        if (g_setMenu && g_setMenu(w, nullptr)) {
+            RefreshFrame(w);
+            NotifyExplorer(w, menu);
+            return TRUE;
+        }
+
+        AcquireSRWLockExclusive(&g_lock);
+        auto it = g_menus.find(w);
+        if (it != g_menus.end() && it->second == menu) g_menus.erase(it);
+        ReleaseSRWLockExclusive(&g_lock);
+    }
+    return g_setMenu ? g_setMenu(w, menu) : FALSE;
+}
+
+static HWND WINAPI CreateWindowExWHook(DWORD exStyle, LPCWSTR className,
+                                        LPCWSTR windowName, DWORD style, int x,
+                                        int y, int width, int height, HWND parent,
+                                        HMENU menu, HINSTANCE instance, LPVOID param) {
+    bool strip = menu && !(style & WS_CHILD) && !parent &&
+                 !(exStyle & WS_EX_TOOLWINDOW) && FeatureEnabled() &&
+                 !CurrentProcessExcluded() && IsMenu(menu);
+    if (strip) {
+        HMENU previousPending = g_pendingCreateMenu;
+        g_pendingCreateMenu = menu;
+        HWND w = g_createWindowExW(exStyle, className, windowName, style, x, y,
+                                   width, height, parent, nullptr, instance, param);
+        if (w) {
+            // Passing NULL can expose a class menu. Detach any such menu too,
+            // but keep the explicit menu supplied by the application.
+            HMENU attached = g_getMenu ? g_getMenu(w) : nullptr;
+            if (attached && g_setMenu) {
+                if (g_setMenu(w, nullptr)) RefreshFrame(w);
+                else RememberAndDetach(w, attached);
+            }
+            HMENU installedDuringCreate = GetRememberedMenu(w);
+            if (installedDuringCreate) NotifyExplorer(w, installedDuringCreate);
+            else RememberAlreadyDetached(w, menu);
+        }
+        g_pendingCreateMenu = previousPending;
+        return w;
+    }
+    HWND w = g_createWindowExW(exStyle, className, windowName, style, x, y,
+                               width, height, parent, menu, instance, param);
+    if (w) RememberAndDetach(w, g_getMenu ? g_getMenu(w) : nullptr);
+    return w;
+}
+
+static HWND WINAPI CreateWindowExAHook(DWORD exStyle, LPCSTR className,
+                                        LPCSTR windowName, DWORD style, int x,
+                                        int y, int width, int height, HWND parent,
+                                        HMENU menu, HINSTANCE instance, LPVOID param) {
+    bool strip = menu && !(style & WS_CHILD) && !parent &&
+                 !(exStyle & WS_EX_TOOLWINDOW) && FeatureEnabled() &&
+                 !CurrentProcessExcluded() && IsMenu(menu);
+    if (strip) {
+        HMENU previousPending = g_pendingCreateMenu;
+        g_pendingCreateMenu = menu;
+        HWND w = g_createWindowExA(exStyle, className, windowName, style, x, y,
+                                   width, height, parent, nullptr, instance, param);
+        if (w) {
+            HMENU attached = g_getMenu ? g_getMenu(w) : nullptr;
+            if (attached && g_setMenu) {
+                if (g_setMenu(w, nullptr)) RefreshFrame(w);
+                else RememberAndDetach(w, attached);
+            }
+            HMENU installedDuringCreate = GetRememberedMenu(w);
+            if (installedDuringCreate) NotifyExplorer(w, installedDuringCreate);
+            else RememberAlreadyDetached(w, menu);
+        }
+        g_pendingCreateMenu = previousPending;
+        return w;
+    }
+    HWND w = g_createWindowExA(exStyle, className, windowName, style, x, y,
+                               width, height, parent, menu, instance, param);
+    if (w) RememberAndDetach(w, g_getMenu ? g_getMenu(w) : nullptr);
+    return w;
+}
+
+static void TryHideWindow(HWND w) {
+    if (!FeatureEnabled() || CurrentProcessExcluded()) return;
+    if (!IsCurrentProcessTopLevel(w)) return;
+    HMENU menu = g_getMenu ? g_getMenu(w) : nullptr;
+    if (menu && IsMenu(menu) && GetMenuItemCount(menu) > 0) {
+        RememberAndDetach(w, menu);
+        return;
+    }
+
+    // If it is already detached, retry publishing when Explorer was restarted
+    // or the control window was not ready during initial app startup.
+    HMENU detached = nullptr;
+    AcquireSRWLockShared(&g_lock);
+    auto it = g_menus.find(w);
+    if (it != g_menus.end()) detached = it->second;
+    ReleaseSRWLockShared(&g_lock);
+    if (detached && IsMenu(detached)) NotifyExplorer(w, detached);
+}
+
+static BOOL CALLBACK EnumProcessWindowsProc(HWND w, LPARAM) {
+    TryHideWindow(w);
+    return TRUE;
+}
+
+static void EnumCurrentProcessWindows() {
+    // EnumWindows walks every desktop window in the session. The companion is
+    // injected into many processes, so enumerate only this PID's UI threads.
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        Wh_Log(L"[Top Menu Bar] Thread snapshot failed (%lu); using one-time EnumWindows fallback",
+               GetLastError());
+        EnumWindows(EnumProcessWindowsProc, 0);
+        return;
+    }
+
+    const DWORD pid = GetCurrentProcessId();
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    if (Thread32First(snapshot, &entry)) {
+        do {
+            if (entry.th32OwnerProcessID == pid)
+                EnumThreadWindows(entry.th32ThreadID, EnumProcessWindowsProc, 0);
+            entry.dwSize = sizeof(entry);
+        } while (Thread32Next(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+}
+
+static void FlushPendingNotifications() {
+    HWND control = FindWindowW(kCtrlClass, nullptr);
+    if (!control) return;
+
+    std::vector<std::pair<HWND, HMENU>> send;
+    AcquireSRWLockExclusive(&g_lock);
+    bool controlChanged = (control != g_lastControl);
+    g_lastControl = control;
+    if (controlChanged) {
+        for (const auto& kv : g_menus) send.push_back(kv);
+    } else {
+        for (HWND w : g_pendingNotify) {
+            auto it = g_menus.find(w);
+            send.push_back({w, it == g_menus.end() ? nullptr : it->second});
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+
+    for (const auto& item : send) {
+        BOOL ok = PostMessageW(control, WM_TMB_NATIVE_MENU,
+                               (WPARAM)item.first, (LPARAM)item.second);
+        AcquireSRWLockExclusive(&g_lock);
+        if (ok) g_pendingNotify.erase(item.first);
+        else g_pendingNotify.insert(item.first);
+        ReleaseSRWLockExclusive(&g_lock);
+    }
+}
+
+static void ForgetWindow(HWND w) {
+    bool removed = false;
+    AcquireSRWLockExclusive(&g_lock);
+    auto it = g_menus.find(w);
+    if (it != g_menus.end()) {
+        g_menus.erase(it);
+        removed = true;
+    }
+    g_pendingNotify.erase(w);
+    ReleaseSRWLockExclusive(&g_lock);
+
+    if (removed) NotifyExplorer(w, nullptr);
+}
+
+static void PruneDeadWindows() {
+    // Copy handles first: IsWindow/IsMenu are USER calls and should not run
+    // while the shared state lock is held.
+    std::vector<std::pair<HWND, HMENU>> snapshot;
+    AcquireSRWLockShared(&g_lock);
+    snapshot.reserve(g_menus.size());
+    for (const auto& kv : g_menus) snapshot.push_back(kv);
+    ReleaseSRWLockShared(&g_lock);
+
+    std::vector<HWND> removed;
+    removed.reserve(snapshot.size());
+    for (const auto& kv : snapshot) {
+        if (!IsWindow(kv.first) || !IsMenu(kv.second)) {
+            bool erased = false;
+            AcquireSRWLockExclusive(&g_lock);
+            auto it = g_menus.find(kv.first);
+            if (it != g_menus.end() && it->second == kv.second) {
+                g_menus.erase(it);
+                g_pendingNotify.erase(kv.first);
+                erased = true;
+            }
+            ReleaseSRWLockExclusive(&g_lock);
+            if (erased) removed.push_back(kv.first);
+        }
+    }
+    for (HWND w : removed) NotifyExplorer(w, nullptr);
+}
+
+static bool HasTrackedState() {
+    AcquireSRWLockShared(&g_lock);
+    bool hasState = !g_menus.empty() || !g_pendingNotify.empty();
+    ReleaseSRWLockShared(&g_lock);
+    return hasState;
+}
+
+static void RestoreAll();
+
+static void CALLBACK NativeWindowEventProc(HWINEVENTHOOK, DWORD event, HWND w,
+                                            LONG idObject, LONG idChild,
+                                            DWORD, DWORD) {
+    if (!w || idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
+    if (event != EVENT_OBJECT_CREATE && event != EVENT_OBJECT_DESTROY &&
+        event != EVENT_OBJECT_SHOW) return;
+
+    // SetWinEventHook is process-filtered and this callback is delivered on
+    // the monitor thread. Keep it tiny; the actual USER/menu work is queued.
+    DWORD threadId = g_monitorThreadId;
+    if (threadId) {
+        PostThreadMessageW(threadId, WM_TMB_PROCESS_NATIVE_WINDOW_EVENT,
+                           (WPARAM)event, (LPARAM)w);
+    }
+}
+
+static void ProcessNativeWindowEvent(DWORD event, HWND w) {
+    if (!w) return;
+    switch (event) {
+    case EVENT_OBJECT_DESTROY:
+        ForgetWindow(w);
+        break;
+    case EVENT_OBJECT_CREATE:
+    case EVENT_OBJECT_SHOW:
+        TryHideWindow(w);
+        break;
+    }
+}
+
+static void RunMaintenance(ULONGLONG now, ULONGLONG& lastPrune) {
+    if (!FeatureEnabled() || CurrentProcessExcluded()) {
+        if (HasTrackedState()) RestoreAll();
+        return;
+    }
+
+    FlushPendingNotifications();
+    // Destroy events are the primary cleanup path; this slow safety sweep also
+    // covers windows which disappear without a corresponding WinEvent.
+    if (now - lastPrune >= 10000) {
+        PruneDeadWindows();
+        lastPrune = now;
+    }
+}
+
+static void RestoreAll() {
+    std::vector<std::pair<HWND, HMENU>> restore;
+    AcquireSRWLockShared(&g_lock);
+    for (const auto& kv : g_menus) restore.push_back(kv);
+    ReleaseSRWLockShared(&g_lock);
+
+    for (const auto& kv : restore) {
+        HWND w = kv.first;
+        HMENU menu = kv.second;
+        if (IsWindow(w) && IsMenu(menu) && g_getMenu && !g_getMenu(w) && g_setMenu) {
+            if (g_setMenu(w, menu)) RefreshFrame(w);
+        }
+        NotifyExplorer(w, nullptr);
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    g_menus.clear();
+    g_pendingNotify.clear();
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
+static DWORD WINAPI MonitorThread(LPVOID) {
+    g_monitorThreadId = GetCurrentThreadId();
+
+    // A message queue is required because out-of-context WinEvent callbacks
+    // are delivered to the thread which installed the hook.
+    MSG msg{};
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+
+    const DWORD pid = GetCurrentProcessId();
+    g_windowEventHook = SetWinEventHook(
+        EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, nullptr, NativeWindowEventProc,
+        pid, 0, WINEVENT_OUTOFCONTEXT);
+    if (!g_windowEventHook) {
+        Wh_Log(L"[Top Menu Bar] SetWinEventHook failed (%lu); USER32 hooks remain active",
+               GetLastError());
+    }
+
+    if (g_ready) SetEvent(g_ready);
+
+    ULONGLONG lastMaintenance = GetTickCount64();
+    ULONGLONG lastPrune = lastMaintenance;
+    bool running = true;
+    while (running) {
+        DWORD wait = MsgWaitForMultipleObjects(1, &g_stop, FALSE, 2000, QS_ALLINPUT);
+        if (wait == WAIT_OBJECT_0) break;
+
+        if (wait == WAIT_OBJECT_0 + 1) {
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) {
+                    running = false;
+                    break;
+                }
+                if (msg.message == WM_TMB_PROCESS_NATIVE_WINDOW_EVENT) {
+                    ProcessNativeWindowEvent((DWORD)msg.wParam, (HWND)msg.lParam);
+                    continue;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        } else if (wait == WAIT_FAILED) {
+            Wh_Log(L"[Top Menu Bar] Monitor message wait failed (%lu)", GetLastError());
+            break;
+        }
+
+        ULONGLONG now = GetTickCount64();
+        if (now - lastMaintenance >= 2000) {
+            RunMaintenance(now, lastPrune);
+            lastMaintenance = now;
+        }
+    }
+
+    if (g_windowEventHook) {
+        UnhookWinEvent(g_windowEventHook);
+        g_windowEventHook = nullptr;
+    }
+    g_monitorThreadId = 0;
+    return 0;
+}
+
+static bool Init() {
+    g_getMenu = GetMenu;
+    g_setMenu = SetMenu;
+    g_createWindowExW = CreateWindowExW;
+    g_createWindowExA = CreateWindowExA;
+
+    bool ok = true;
+    ok = Wh_SetFunctionHook((void*)GetMenu, (void*)GetMenuHook,
+                            (void**)&g_getMenu) && ok;
+    ok = Wh_SetFunctionHook((void*)SetMenu, (void*)SetMenuHook,
+                            (void**)&g_setMenu) && ok;
+    ok = Wh_SetFunctionHook((void*)CreateWindowExW, (void*)CreateWindowExWHook,
+                            (void**)&g_createWindowExW) && ok;
+    ok = Wh_SetFunctionHook((void*)CreateWindowExA, (void*)CreateWindowExAHook,
+                            (void**)&g_createWindowExA) && ok;
+    if (!ok) return false;
+
+    g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_stop) return false;
+    g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_ready) {
+        CloseHandle(g_stop);
+        g_stop = nullptr;
+        return false;
+    }
+
+    g_thread = CreateThread(nullptr, 0, MonitorThread, nullptr, 0, nullptr);
+    if (!g_thread) {
+        CloseHandle(g_ready);
+        g_ready = nullptr;
+        CloseHandle(g_stop);
+        g_stop = nullptr;
+        return false;
+    }
+
+    // Wait until the monitor thread has created its message queue and installed
+    // the process-scoped WinEvent hook. The initial scan then closes the startup
+    // race without recurring desktop-wide enumeration.
+    DWORD ready = WaitForSingleObject(g_ready, 5000);
+    CloseHandle(g_ready);
+    g_ready = nullptr;
+    if (ready != WAIT_OBJECT_0) {
+        SetEvent(g_stop);
+        WaitForSingleObject(g_thread, INFINITE);
+        CloseHandle(g_thread);
+        g_thread = nullptr;
+        CloseHandle(g_stop);
+        g_stop = nullptr;
+        return false;
+    }
+
+    if (FeatureEnabled() && !CurrentProcessExcluded())
+        EnumCurrentProcessWindows();  // one-time scan of this process' UI threads
+    return true;
+}
+
+static void Uninit() {
+    if (g_stop) SetEvent(g_stop);
+    if (g_thread) {
+        // Never unload while the monitor thread can still execute this module's
+        // callback. It exits promptly after the stop event and unhooks WinEvent.
+        WaitForSingleObject(g_thread, INFINITE);
+        CloseHandle(g_thread);
+        g_thread = nullptr;
+    }
+    RestoreAll();
+    if (g_ready) {
+        CloseHandle(g_ready);
+        g_ready = nullptr;
+    }
+    if (g_stop) {
+        CloseHandle(g_stop);
+        g_stop = nullptr;
+    }
+}
+
+} // namespace ProcessNativeMenus
+
+static bool IsExplorerExecutable() {
+    wchar_t path[MAX_PATH] = L"";
+    GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    const wchar_t* base = wcsrchr(path, L'\\');
+    base = base ? base + 1 : path;
+    return _wcsicmp(base, L"explorer.exe") == 0;
+}
+
+static void InitSharedNativeMenuState(bool authoritative) {
+    g_sharedNativeMenuMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr,
+        PAGE_READWRITE, 0, sizeof(SharedNativeMenuState),
+        L"Local\\WhTopMenuBar.NativeMenuState.037");
+    if (!g_sharedNativeMenuMap) return;
+    bool created = GetLastError() != ERROR_ALREADY_EXISTS;
+    g_sharedNativeMenuState = (SharedNativeMenuState*)MapViewOfFile(
+        g_sharedNativeMenuMap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
+        sizeof(SharedNativeMenuState));
+    if (g_sharedNativeMenuState && (created || authoritative))
+        InterlockedExchange((volatile LONG*)&g_sharedNativeMenuState->enabled,
+                            (g_s.hideNativeMenus && g_s.appMenus) ? 1 : 0);
+}
+
+void UpdateSharedNativeMenuFlag() {
+    if (g_sharedNativeMenuState)
+        InterlockedExchange((volatile LONG*)&g_sharedNativeMenuState->enabled,
+                            (g_s.hideNativeMenus && g_s.appMenus) ? 1 : 0);
+}
+
+static void ReleaseSharedNativeMenuState() {
+    if (g_sharedNativeMenuState) {
+        UnmapViewOfFile(g_sharedNativeMenuState);
+        g_sharedNativeMenuState = nullptr;
+    }
+    if (g_sharedNativeMenuMap) {
+        CloseHandle(g_sharedNativeMenuMap);
+        g_sharedNativeMenuMap = nullptr;
+    }
+}
+
+// ======================================================================
 // Windhawk entry points
 // ======================================================================
 BOOL Wh_ModInit() {
     g_de = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN;
     LoadSettings();
+
+    // The full UI belongs only in Explorer. Every other process gets only the
+    // small SetMenu/GetMenu/CreateWindowEx hooks needed to detach its own menu.
+    if (!IsExplorerExecutable()) {
+        g_processMenuOnly = true;
+        InitSharedNativeMenuState(false);
+        if (!ProcessNativeMenus::Init()) {
+            ProcessNativeMenus::Uninit();
+            ReleaseSharedNativeMenuState();
+            return FALSE;
+        }
+        return TRUE;
+    }
+
+    g_processMenuOnly = false;
+    InitSharedNativeMenuState(true);
+    LoadCycleIds();
     g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_wrEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     g_thread = CreateThread(nullptr, 0, BarThread, nullptr, 0, nullptr);
+#ifdef TMB_WINRT
+    g_wrThread = CreateThread(nullptr, 0, WinrtThread, nullptr, 0, nullptr);
+#endif
     return TRUE;
 }
 
+void Wh_ModSettingsChanged() {
+    LoadSettings();
+    UpdateSharedNativeMenuFlag();
+    if (g_processMenuOnly) {
+        if (g_s.hideNativeMenus && g_s.appMenus &&
+            !ProcessNativeMenus::CurrentProcessExcluded()) {
+            // One-shot scan on an explicit settings change; regular discovery is event-driven.
+            ProcessNativeMenus::EnumCurrentProcessWindows();
+        } else {
+            ProcessNativeMenus::RestoreAll();
+        }
+        return;
+    }
+    if (g_hwnd) ApplyNativeMenus();
+}
+
 void Wh_ModUninit() {
+    if (g_processMenuOnly) {
+        ProcessNativeMenus::Uninit();
+        ReleaseSharedNativeMenuState();
+        return;
+    }
     if (g_stop) SetEvent(g_stop);
     if (g_thread) {
         if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
@@ -6477,5 +10279,12 @@ void Wh_ModUninit() {
         CloseHandle(g_thread);
         g_thread = nullptr;
     }
+    if (g_wrThread) {
+        WaitForSingleObject(g_wrThread, 8000);
+        CloseHandle(g_wrThread);
+        g_wrThread = nullptr;
+    }
+    if (g_wrEvent) { CloseHandle(g_wrEvent); g_wrEvent = nullptr; }
     if (g_stop) { CloseHandle(g_stop); g_stop = nullptr; }
+    ReleaseSharedNativeMenuState();
 }
