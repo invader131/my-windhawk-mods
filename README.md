@@ -2,8 +2,9 @@
 
 My locally created and locally modified [Windhawk](https://windhawk.net/) mods for Windows 11.
 
-This repository mirrors the `local@…` sources in `C:\ProgramData\Windhawk\ModsSource`
-(Windhawk keeps catalog mods there too, but those are not mine and are not tracked here).
+This repository tracks only the `local@…` sources from `C:\ProgramData\Windhawk\ModsSource` —
+the mods that were created or edited on this machine, forks included. Mods installed straight
+from the Windhawk catalog are not tracked here.
 Last synced: **2026-12-14**.
 
 ## Mods
