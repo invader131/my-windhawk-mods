@@ -7,7 +7,7 @@ the mods that were created or edited on this machine, forks included. Mods insta
 the Windhawk catalog are not tracked here.
 
 Layout: one folder per category, one folder per mod inside it, and the source file keeps the
-`local@<id>.wh.cpp` name Windhawk uses. Last synced: **2026-12-14**.
+`local@<id>.wh.cpp` name Windhawk uses. Last synced: **2026-12-15**.
 
 ## Mods
 

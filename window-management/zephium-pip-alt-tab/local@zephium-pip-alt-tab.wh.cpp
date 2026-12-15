@@ -1,4 +1,4 @@
-﻿// ==WindhawkMod==
+// ==WindhawkMod==
 // @id              zephium-pip-alt-tab
 // @name            Zephium: PiP window merging
 // @description     Zephium's picture-in-picture window is a separate WebView2 top-level window, so Alt+Tab lists it next to Zephium. This mod folds it into the Zephium entry by marking it as a tool window, re-applying the style if the app resets it.
