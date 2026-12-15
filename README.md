@@ -31,7 +31,7 @@ Layout: one folder per category, one folder per mod inside it, and the source fi
 
 | Mod | Version | Description |
 |---|---|---|
-| [MacOS Style Dock - Fork + Launchpad](./appearance/macos-style-dock-fork/) | 1.7 | Turns the Windows 11 taskbar into a macOS-style dock with magnifying icons, and Start into the macOS Launchpad. |
+| [MacOS Style Dock - Fork + Launchpad](./appearance/macos-style-dock-fork/) | 1.7 | Turns the Windows 11 taskbar into a macOS-style dock with magnifying icons, and Start into the macOS Launchpad. Icon-layout fixes live in [macos-dock-fix](./appearance/macos-style-dock-fork/macos-dock-fix/). |
 | [Now Playing... - Fork](./appearance/now-playing-windhawk-fork/) | 1.0.0 | Now-playing bar that drops down from the top edge of the screen on hover. |
 | [Resource Redirect](./appearance/icon-resource-redirect/) | 1.4 | Loads alternative files for system resources (e.g. icons in `imageres.dll`) so themes need no patched system files. |
 | [Top Menu Bar](./appearance/top-menubar/) | 0.41.0 | macOS-style menu bar with status items; per-app hooks detach native Win32 menu bars. |

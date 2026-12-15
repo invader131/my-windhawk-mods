@@ -1,0 +1,245 @@
+﻿diff --git "a/macos-style-dock-fork.wh.cpp" "b/macos-style-dock-fork.wh.cpp"
+index 3c3b395..3fc544d 100644
+--- "a/macos-style-dock-fork.wh.cpp"
++++ "b/macos-style-dock-fork.wh.cpp"
+@@ -879,6 +879,7 @@ float ButtonPivotY(wux::FrameworkElement const& button) {
+ // vertical offset (see MeasurePlate). None of this affects the taskbar's
+ // layout.
+ void SetScale(wux::FrameworkElement const& el, float s, float tx = 0) {
++    if (!std::isfinite(s) || !std::isfinite(tx)) return;  // bad measurement: leave it be
+     auto visual = wuxh::ElementCompositionPreview::GetElementVisual(el);
+     visual.CenterPoint({(float)el.ActualWidth() / 2, ButtonPivotY(el), 0});
+     visual.Scale({s, s, 1});
+@@ -1136,8 +1137,12 @@ std::vector<Icon> GetIcons(wux::UIElement const& parent) {
+     std::vector<Icon> icons;
+     for (auto& b : *g_buttons) {
+         auto other = b.element.get();
++        // A NaN size (during a layout pass) must be skipped too: it fails
++        // every comparison, so it would otherwise poison the measurements.
++        float width = other ? (float)other.ActualWidth() : 0;
++        float height = other ? (float)other.ActualHeight() : 0;
+         if (!other || other.Visibility() != wux::Visibility::Visible ||
+-            other.ActualWidth() <= 0) {
++            !(width > 0) || !std::isfinite(width) || !std::isfinite(height)) {
+             continue;
+         }
+         if (wuxm::VisualTreeHelper::GetParent(other) != parent) continue;
+@@ -1148,10 +1153,10 @@ std::vector<Icon> GetIcons(wux::UIElement const& parent) {
+         auto margin = other.Margin();
+         float x = slot.X + (float)margin.Left;
+         float y = slot.Y + (float)margin.Top;
++        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(slot.Width)) continue;
+         // Skip recycled buttons parked out of view by the taskbar.
+-        if (y < -other.ActualHeight() || y > other.ActualHeight()) continue;
+-        icons.push_back({other, x, y, (float)other.ActualWidth(), (float)other.ActualHeight(),
+-                         slot.X, slot.Width});
++        if (y < -height || y > height) continue;
++        icons.push_back({other, x, y, width, height, slot.X, slot.Width});
+     }
+     return icons;
+ }
+@@ -1746,6 +1751,10 @@ void MeasurePlate(Plate& p) {
+     auto origin = row.TransformToVisual(panel).TransformPoint({0, 0});
+     p.baseLeft = origin.X + minLeft - padX;
+     p.baseWidth = (maxRight - minLeft) + 2 * padX;
++    if (!std::isfinite(p.baseLeft) || !std::isfinite(p.baseWidth) || p.baseWidth <= 0) {
++        MarkPlatesDirty();  // a layout in progress: measure again soon
++        return;
++    }
+ 
+     // Vertically: the dock sits at the bottom of the taskbar, and the icons
+     // are moved down onto its center. Layout can't do this: the taskbar
+@@ -1827,7 +1836,12 @@ void MeasurePlate(Plate& p) {
+     // effect, keeping any magnification currently in progress.
+     p.offsetY = offsetY;
+     p.dockBottom = p.top + height - origin.Y;
+-    for (auto& icon : icons) ReapplyButton(icon.element);
++    for (auto& icon : icons) {
++        try {
++            ReapplyButton(icon.element);
++        } catch (...) {
++        }  // one recycled button shouldn't leave the rest unmoved
++    }
+ }
+ 
+ // Position the plate, widened by `extra` px in all, `extraLeft` of it to the
+@@ -2131,6 +2145,7 @@ void HookUpTrash(Plate& p) {
+ // edge) and shifts it and the divider sideways.
+ void SetTrashScale(Plate& p, float s, float tx, float dividerTx) {
+     if (!p.trash) return;
++    if (!std::isfinite(s) || !std::isfinite(tx) || !std::isfinite(dividerTx)) return;
+     auto visual = wuxh::ElementCompositionPreview::GetElementVisual(p.trash);
+     // Its pivot is on the same line as the buttons': the bottom of an icon.
+     float size = g_iconSize * kTrashIconScale;
+@@ -2373,14 +2388,28 @@ void OnFrame() {
+                 }
+             }
+         }
+-        for (auto& p : *g_plates) MeasurePlate(p);
++        for (auto& p : *g_plates) {
++            try {
++                MeasurePlate(p);
++            } catch (...) {
++                // One bad plate (a button recycled mid-layout) mustn't freeze
++                // every icon by aborting the frame.
++                Wh_Log(L"MeasurePlate failed: 0x%08X", winrt::to_hresult());
++            }
++        }
+         ScheduleOverWindows(false);  // the taskbar may have changed size
+     }
+ 
+     // While the pointer is over the dock, keep following live drag/reorder
+     // movement. Away from it, the dirty-layout hooks are sufficient.
+     if (g_pointerOver) {
+-        if (auto rowParent = g_rowParent.get()) BuildRow(rowParent);
++        if (auto rowParent = g_rowParent.get()) {
++            try {
++                BuildRow(rowParent);
++            } catch (...) {
++                Wh_Log(L"BuildRow failed: 0x%08X", winrt::to_hresult());
++            }
++        }
+     }
+ 
+     // 0c. Put the running indicators back where they belong, for a short
+@@ -2455,7 +2484,17 @@ void OnFrame() {
+         g_maxGrowth = total;
+     }
+     g_lastGrowth = total;
+-    float growLeft = g_anchorLeftEnd ? g_maxGrowth / 2 : total - g_maxGrowth / 2;
++    if (total <= 0) g_maxGrowth = 0;  // nothing magnified: the dock is back to its size
++    // The end away from the pointer stays put as the dock grows, but never
++    // outside where the dock actually is: past half its widest, the old end
++    // would otherwise stay put and leave the whole row shifted (frozen) once
++    // the icons have shrunk back.
++    float growLeft = g_anchorLeftEnd ? std::min(g_maxGrowth / 2, total)
++                                     : std::max(total - g_maxGrowth / 2, 0.0f);
++    if (!std::isfinite(growLeft)) {
++        g_maxGrowth = g_lastGrowth = 0;
++        growLeft = 0;
++    }
+ 
+     auto rowParent = g_rowParent.get();
+     Plate* plate = GetRowPlate(rowParent);
+@@ -2476,9 +2515,12 @@ void OnFrame() {
+         if (item.trash) {
+             // Its divider sits in the space just before it.
+             if (plate && (g_frameScales[i] != item.scale || std::fabs(shift - item.shift) > 0.01f)) {
+-                SetTrashScale(*plate, g_frameScales[i], shift, gapShift);
+-                item.scale = g_frameScales[i];
+-                item.shift = shift;
++                try {
++                    SetTrashScale(*plate, g_frameScales[i], shift, gapShift);
++                    item.scale = g_frameScales[i];
++                    item.shift = shift;
++                } catch (...) {
++                }
+             }
+             continue;
+         }
+@@ -2486,17 +2528,28 @@ void OnFrame() {
+         auto icon = item.element.get();
+         if (!icon) continue;
+         if (g_frameScales[i] != item.scale || std::fabs(shift - item.shift) > 0.01f) {
+-            SetScale(icon, g_frameScales[i], shift);
+-            item.scale = g_frameScales[i];
+-            item.shift = shift;
++            try {
++                SetScale(icon, g_frameScales[i], shift);
++                item.scale = g_frameScales[i];
++                item.shift = shift;
++            } catch (...) {
++            }  // a recycled button shouldn't stop the others
++        }
++    }
++    if (plate) {
++        try {
++            SetAppsDividerShift(*plate, appsDividerShift);
++        } catch (...) {
+         }
+     }
+-    if (plate) SetAppsDividerShift(*plate, appsDividerShift);
+ 
+     // 3. Widen the plate under the current row the same way.
+     for (auto& p : *g_plates) {
+         bool current = rowParent && p.row.get() == rowParent;
+-        ApplyPlate(p, current ? growLeft : 0, current ? total : 0);
++        try {
++            ApplyPlate(p, current ? growLeft : 0, current ? total : 0);
++        } catch (...) {
++        }
+     }
+ 
+     // 5. Auto-hide: slide the dock out of (or back into) the window.
+@@ -2543,7 +2596,10 @@ void OnFrame() {
+         if (g_dockExpanded) ScheduleOverWindows(false);
+     }
+ 
+-    if (settled) StopFrames();
++    // Work may have been queued during this frame (an indicator nudged from
++    // PlaceIndicator, a plate marked dirty): don't stop on the snapshot of
++    // `settled` taken before it, or that work never gets its frames.
++    if (settled && g_platesDirtyFrames == 0 && g_indicatorFrames == 0) StopFrames();
+ }
+ 
+ void StartFrames() {
+@@ -4969,6 +5025,23 @@ void ForEachTaskbarWindow(F f) {
+         (LPARAM)&f);
+ }
+ 
++// Whether the pointer is really over one of the taskbars, by the cursor's
++// position: PointerExited can be missed (a window opening under the pointer,
++// the taskbar being rebuilt), and then the hover state would stay set for
++// good. Uses the windows' full rects, which stay put even while the dock is
++// auto-hidden inside them.
++bool PointerOverAnyTaskbar() {
++    POINT pt;
++    if (!GetCursorPos(&pt)) return true;  // unknown: don't second-guess the events
++    bool over = false;
++    ForEachTaskbarWindow([&](HWND tb) {
++        RECT r;
++        if (over || !GetWindowRect(tb, &r)) return;
++        over = pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
++    });
++    return over;
++}
++
+ // The strip kept free at the bottom of the screen, in pixels: the dock and
+ // the gap under it, or the system tray if that's taller.
+ int StripHeight(UINT dpi) {
+@@ -8862,6 +8935,15 @@ LRESULT CALLBACK ModWindowProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
+ 
+                 // Original heal behavior remains unchanged below.
+                 try {
++                    // A missed PointerExited (a window opening under the
++                    // pointer, the taskbar being rebuilt) would leave the
++                    // hover set for good, keeping icons magnified or shifted
++                    // and skipping the reset below. Trust the cursor instead.
++                    if (!g_unloading && g_pointerOver && !g_launchpadOpen &&
++                        !PointerOverAnyTaskbar()) {
++                        g_pointerOver = false;
++                        StartFrames();
++                    }
+                     if (!g_unloading && !g_pointerOver && !g_launchpadOpen) {
+                         // Nothing is hovered, so everything should be at rest.
+                         bool staleMagnification = false;
+@@ -8872,6 +8954,19 @@ LRESULT CALLBACK ModWindowProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
+                             }
+                         }
+                         if (staleMagnification) {
++                            // BuildRow normally puts these back when icons
++                            // leave the row; clearing it skips that, so reset
++                            // the Recycle Bin and the dividers here too.
++                            if (Plate* p = GetRowPlate(g_rowParent.get())) {
++                                try {
++                                    SetTrashScale(*p, 1.0f, 0, 0);
++                                } catch (...) {
++                                }
++                                try {
++                                    SetAppsDividerShift(*p, 0);
++                                } catch (...) {
++                                }
++                            }
+                             g_row.clear();
+                             g_rowParent = nullptr;
+                             g_maxGrowth = g_lastGrowth = 0;
