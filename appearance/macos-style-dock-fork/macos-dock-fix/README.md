@@ -54,11 +54,76 @@ half-way, which is what makes icons stay at the wrong position:
 
 ## Applying it
 
-1. Open Windhawk -> MacOS Style Dock - Fork + Launchpad -> Source / Code tab.
-2. Replace the source with `macos-style-dock-fork.wh.cpp` and save
-   (Windhawk recompiles and reloads it).
-   (The installed copy in `C:\ProgramData\Windhawk\ModsSource` needs
-   administrator rights, so it could not be written directly.)
+Applied on 2026-12-15: the patched source was written to
+`C:\ProgramData\Windhawk\ModsSource\local@macos-style-dock-fork.wh.cpp` and
+recompiled with `windhawk-cli mod compile local@macos-style-dock-fork`
+(elevated). Windhawk hot-reloaded it into the running explorer.exe
+(`local@macos-style-dock-fork_1.7_382510.dll`), without restarting it.
+
+To redo it by hand: open Windhawk -> MacOS Style Dock - Fork + Launchpad ->
+Source / Code tab, paste `macos-style-dock-fork.wh.cpp` and save.
 
 The patched file was syntax-checked with Windhawk's own compiler toolchain
 (clang 20, `--target=x86_64-w64-mingw32`, C++23, `-fsyntax-only`): clean.
+
+---
+
+# Running-indicator dot missing while an app reports taskbar progress (2026-12-22)
+
+Source updated: `macos-style-dock-fork.wh.cpp` (SHA256 `F7725E3F...`, 506574
+bytes). Patch vs. the previous source: `progress-indicator-fix.patch`.
+
+## What was wrong
+
+OpenCode Infinite (Rune) kept showing no running-indicator pill in the dock
+(and the user reported apps "sometimes" missing it). The app reports taskbar
+progress (indeterminate), so Windows 11 26H2:
+
+- sets the button's `RunningIndicatorStates` visual state to
+  `NoRunningIndicator`,
+- does **not** create a `RunningIndicator` element for that button,
+- shows a WinUI3 `Microsoft.UI.Xaml.Controls.ProgressBar` named
+  `ProgressIndicator` inside the button's `IconPanel` instead (24x3, visible,
+  indeterminate animation). The stock taskbar draws that as a short pink
+  animated dash in the pill's place.
+
+The fork only tracked elements named `RunningIndicator` (in `ProcessButton`),
+so the progress bar was never moved with the dock: it stayed at the stock
+taskbar height (hidden behind the plate / off the dock) and the dock showed
+nothing under that icon. Other apps (no active taskbar progress) had a
+`RunningIndicator` and their dots worked.
+
+Diagnostics (probe build, kept in scratch `macos-dock-dots/probe/`): live XAML
+tree dumps showed OpenCode's `IconPanel` had `RunningIndicatorStates=
+NoRunningIndicator`, no `RunningIndicator` descendant, and a visible
+`ProgressIndicator` (`trackOp=0.00`, `indetW=9.5`), the only button in the
+tree with one; with the mod disabled the stock taskbar showed the pink dash.
+
+## Fix
+
+- `ProcessButton`: also track elements named `ProgressIndicator`
+  (`TrackIndicator` + `NudgeIndicators`), same as `RunningIndicator`.
+- `PlaceIndicator`: split its body into `PlaceIndicatorEl(el, button, s)` and
+  call it for **every** tracked element of the button (a button can have both
+  a pill and a progress bar while Windows swaps between them), each guarded
+  with try/catch.
+- `PlaceIndicatorEl`: skip elements that are not `Visible` (resets their
+  transform) so a collapsed progress bar left in the tree cannot keep
+  `NudgeIndicators()` requesting frames forever.
+
+`RestoreIndicators()` already resets scale/translation for everything in
+`g_indicators`, so the progress bar is restored on unload too. Upstream 2.x
+handles this with the same math (`TrackProgress` / `PlaceStockIndicator`).
+
+## Verification
+
+- Compiled with `windhawk-cli mod compile local@macos-style-dock-fork`
+  (elevated), output `Compiled: local@macos-style-dock-fork 1.7`; Windhawk
+  hot-reloaded into the running explorer.exe (pid 18860, no restart, no
+  Application Error events after 15:06).
+- Dock screenshots after the fix (`macos-dock-dots/evidence/fix1-a.png`,
+  `fix2-a.png`): OpenCode now shows the pink dash under its icon, Zephium /
+  Photo Viewer show dots and the active app shows the wide pink pill — every
+  running app has an indicator again. Before (`dock-push-a.png`): OpenCode had
+  none.
+- User confirmed: "now appeared and works as needed".

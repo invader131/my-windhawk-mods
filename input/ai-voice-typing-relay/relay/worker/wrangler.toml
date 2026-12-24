@@ -1,0 +1,16 @@
+name = "ai-voice-typing-relay"
+main = "src/index.js"
+compatibility_date = "2026-12-23"
+workers_dev = true
+
+# RELAY_TOKEN is required. The Worker answers 503 until it is set, and every
+# request must carry the token as the first path segment:
+#   https://<worker>.<subdomain>.workers.dev/<RELAY_TOKEN>/api.groq.com/...
+#
+# Deploy-Worker.ps1 generates a random token and runs:
+#   wrangler deploy --var RELAY_TOKEN:<token>
+#
+# Manual alternatives: put a long random value under [vars] below, or set it
+# as a secret (`wrangler secret put RELAY_TOKEN`).
+# [vars]
+# RELAY_TOKEN = "replace-with-a-long-random-string"

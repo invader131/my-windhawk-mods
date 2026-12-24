@@ -928,10 +928,24 @@ static LRESULT CALLBACK LowLevelKbdHookProc(int nCode, WPARAM wParam, LPARAM lPa
         if (vk == VK_LWIN) s_lwinDown = !isUp;
         else if (vk == VK_RWIN) s_rwinDown = !isUp;
 
-        if (s_winVSession && isUp && (vk == VK_LWIN || vk == VK_RWIN) &&
-            !s_lwinDown && !s_rwinDown) {
+        // Resync sticky Win state against the actual key state. A missed Win keyup
+        // (lock screen/UAC/desktop switch/hook timing) would otherwise leave the
+        // flag stuck and make a later plain 'V' look like Win+V.
+        bool lwinPhys = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0;
+        bool rwinPhys = (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+        if (!lwinPhys && vk != VK_LWIN) s_lwinDown = false;
+        if (!rwinPhys && vk != VK_RWIN) s_rwinDown = false;
+        bool winPhysDown = lwinPhys || rwinPhys;
+
+        bool winReleasedEvent = isUp && (vk == VK_LWIN || vk == VK_RWIN) && !s_lwinDown && !s_rwinDown;
+        if (s_winVSession && (winReleasedEvent || (!winPhysDown && !s_lwinDown && !s_rwinDown))) {
             s_winVSession = false;
             PostMessageW(g_shelfHwnd, WM_APP_WINV_COMMIT, 0, 0);
+        }
+        // If Win was released but we missed the keyup, also drop a stale V-suppression
+        // flag so a plain 'V' keypress cannot be swallowed forever.
+        if (s_vSuppressed && !winPhysDown && (GetAsyncKeyState('V') & 0x8000) == 0) {
+            s_vSuppressed = false;
         }
         if (!isUp && vk == VK_ESCAPE) {
             if (s_winVSession) {
@@ -954,9 +968,7 @@ static LRESULT CALLBACK LowLevelKbdHookProc(int nCode, WPARAM wParam, LPARAM lPa
         }
 
         if (vk == 'V' && g_replaceWinVAtomic.load(std::memory_order_relaxed)) {
-            bool winDown   = s_lwinDown || s_rwinDown ||
-                             ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
-                             ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+            bool winDown   = s_lwinDown || s_rwinDown || winPhysDown;
             bool ctrlDown  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
             bool altDown   = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
             bool shiftDown = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);

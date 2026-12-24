@@ -1,0 +1,207 @@
+﻿diff --git "a/ai-voice-typing.wh.cpp" "b/ai-voice-typing.wh.cpp"
+index 0bbd887..64ffc7c 100644
+--- "a/ai-voice-typing.wh.cpp"
++++ "b/ai-voice-typing.wh.cpp"
+@@ -1,7 +1,7 @@
+ // ==WindhawkMod==
+-// @id              ai-voice-typing
+-// @name            AI Voice Typing
++// @id              ai-voice-typing-relay
++// @name            AI Voice Typing (relay)
+ // @name:pt-BR      Digita├º├úo por Voz com IA
+ // @name:es         Dictado por Voz con IA
+ // @description     Press a shortcut, speak, and your words are typed where the cursor is, in any app: transcribed and cleaned up by AI in your style (natural, professional, prompt) or translated, with a free key (Groq, Gemini, Mistral and more)
+ // @description:pt-BR Aperte um atalho, fale, e suas palavras s├úo digitadas onde est├í o cursor, em qualquer app: transcritas e limpas por IA no seu estilo (natural, profissional, prompt) ou traduzidas, com uma chave gr├ítis (Groq, Gemini, Mistral e outros)
+@@ -20,8 +20,15 @@
+ // ==WindhawkModReadme==
+ /*
+ # AI Voice Typing
+ 
++> **Local fork with relay:** this copy is based on the store mod `ai-voice-typing`
++> v1.0.0 and adds an optional **Relay URL** in the Providers page. When set, the
++> requests of all built-in providers (Groq, Gemini, OpenRouter, Mistral, OpenAI)
++> go to `<relay>/<provider host>/<path>` (for example a Cloudflare Worker that
++> forwards them) instead of leaving the PC directly. Leave it empty to connect
++> directly, exactly like the original mod.
++
+ **English** | [Portugu├¬s](#portugu├¬s) | [Espa├▒ol](#espa├▒ol)
+ 
+ Press a shortcut, speak, press it again, and your words are typed where the
+ cursor is, in any app. An AI transcribes what you said and cleans it up in the
+@@ -133,9 +140,10 @@ be turned off.
+ - The glass look needs Windows' transparency effects (with them off, or with
+   the energy saver on, the bar stays solid).
+ - Cloud providers only (no local models), over https, so it needs an internet
+   connection. The OpenAI-compatible server is used for the text, not for
+-  speech.
++  speech. With a Relay URL set (this fork), the built-in providers' requests go
++  to the relay instead of directly to them.
+ - A recording stops by itself after 12 minutes and is transcribed (the
+   providers take files of about 13 minutes at most).
+ 
+ Prefer a standalone app with more options? The same author makes
+@@ -2290,8 +2298,12 @@ struct Config {
+         std::string sttModel;
+         std::string baseUrl;
+     };
+     std::vector<std::pair<std::string, ProviderModels>> providers;
++    // Optional HTTPS relay for the built-in providers (for example a
++    // Cloudflare Worker): with it set, each provider's requests go to
++    // <relay>/<provider host>/<path> instead of leaving the PC directly.
++    std::string relayUrl;
+     // The order providers are tried in when one fails (FlowVoice's
+     // failover): for speech and for the text.
+     std::vector<std::string> sttOrder = {"groq", "openai", "gemini", "mistral"};
+     std::vector<std::string> llmOrder = {"groq",    "gemini", "openrouter",
+@@ -2543,8 +2555,9 @@ void NormalizeConfig(Config* c) {
+     }
+     if (Trim(Utf8ToWide(c->sttModel)).empty()) {
+         c->sttModel = Config{}.sttModel;
+     }
++    c->relayUrl = CleanText(c->relayUrl, 300);
+     std::vector<std::string> dictionary;
+     for (const std::string& term : c->dictionary) {
+         const std::wstring t = Trim(Utf8ToWide(term));
+         if (!t.empty() && t.size() <= 60 && dictionary.size() < kDictionaryMax &&
+@@ -2627,8 +2640,9 @@ std::string ConfigToJson(const Config& c) {
+                        ",\"userName\":" + JsonQuote(c.userName) +
+                        ",\"onboarded\":" + boolean(c.onboarded) +
+                        ",\"chatModel\":" + JsonQuote(c.chatModel) +
+                        ",\"sttModel\":" + JsonQuote(c.sttModel) +
++                       ",\"relayUrl\":" + JsonQuote(c.relayUrl) +
+                        ",\"dictionary\":[";
+     for (size_t i = 0; i < c.dictionary.size(); i++) {
+         json += (i ? "," : "") + JsonQuote(c.dictionary[i]);
+     }
+@@ -2700,8 +2714,9 @@ Config ConfigFromJson(std::string_view text) {
+     str("speechLanguage", &c.speechLanguage);
+     str("microphone", &c.microphone);
+     str("chatModel", &c.chatModel);
+     str("sttModel", &c.sttModel);
++    str("relayUrl", &c.relayUrl);
+     boolean("removeFillers", &c.removeFillers);
+     boolean("livePreview", &c.livePreview);
+     boolean("appStylesEnabled", &c.appStylesEnabled);
+     boolean("holdMode", &c.holdMode);
+@@ -3984,10 +3999,8 @@ std::string JoinKeys(const std::vector<std::string>& keys) {
+ 
+ // Set when the mod unloads: waits in progress end at once.
+ HANDLE g_stopEvent;
+ 
+-constexpr PCWSTR kGroqApi = L"https://api.groq.com/openai/v1";
+-
+ // (None without a key: an OpenAI-compatible server may need none.)
+ std::wstring AuthHeader(const std::string& key) {
+     return key.empty() ? std::wstring() : L"Authorization: Bearer " + Utf8ToWide(key) + L"\r\n";
+ }
+@@ -4200,15 +4213,32 @@ std::wstring ProviderName(std::string_view id) {
+     const ProviderSpec* spec = FindProvider(id);
+     return spec ? spec->name : Utf8ToWide(id);
+ }
+ 
+-// The API's address: the provider's own, or the user's (custom).
++Config CurrentConfig();
++std::string CurrentRelayUrl();
++
++// The API's address: the provider's own, or the user's (custom). With a relay
++// set, the built-in providers go through it: <relay>/<provider host>/<path>.
+ std::wstring ProviderBase(std::string_view id, std::string_view custom) {
+     const ProviderSpec* spec = FindProvider(id);
+     std::string base = spec && spec->base[0] ? spec->base : std::string(custom);
+     while (!base.empty() && base.back() == '/') {
+         base.pop_back();
+     }
++    if (spec && spec->base[0] && base.starts_with("https://")) {
++        std::string relay = CurrentRelayUrl();
++        while (!relay.empty() && relay.back() == '/') {
++            relay.pop_back();
++        }
++        // A bare https origin plus an optional path (the relay's secret
++        // segment, if it has one); whitespace, a query or a fragment mean the
++        // setting isn't a usable relay URL: connect directly.
++        if (relay.size() > 8 && relay.starts_with("https://") &&
++            relay.find_first_of(" \t\r\n?#") == std::string::npos) {
++            return Utf8ToWide(relay + "/" + base.substr(8));
++        }
++    }
+     return Utf8ToWide(base);
+ }
+ 
+ struct Transcript {
+@@ -4471,9 +4501,9 @@ ChatReply GroqChat(const std::string& model,
+ bool ListGroqModels(const std::string& key,
+                     HttpCancel* cancel,
+                     std::vector<std::string>* ids) {
+     const HttpResult http =
+-        HttpsRequest(L"GET", std::wstring(kGroqApi) + L"/models",
++        HttpsRequest(L"GET", ProviderBase("groq", "") + L"/models",
+                      AuthHeader(key), {}, 15000, cancel);
+     Json json;
+     const Json* data = nullptr;
+     if (http.done && http.status == 200 && ParseJson(http.body, &json)) {
+@@ -4548,8 +4578,17 @@ Config CurrentConfig() {
+     ReleaseSRWLockShared(&g_configLock);
+     return config;
+ }
+ 
++// Just the relay setting, without copying the whole config (ProviderBase is
++// called for every provider attempt).
++std::string CurrentRelayUrl() {
++    AcquireSRWLockShared(&g_configLock);
++    std::string relay = g_config.relayUrl;
++    ReleaseSRWLockShared(&g_configLock);
++    return relay;
++}
++
+ void ShowError(std::wstring message, bool hint);
+ 
+ template <typename Change>
+ void UpdateConfig(Change change) {
+@@ -13152,9 +13191,9 @@ ProviderTexts TextsOf(std::string_view id) {
+ // The fields saved as they're typed: providers' models and address, the
+ // wizard's name.
+ bool IsTypedField(std::string_view key) {
+     return key.starts_with("model-") || key.starts_with("stt-") || key.starts_with("base-") ||
+-           key == "wizard-name";
++           key == "wizard-name" || key == "relay-url";
+ }
+ 
+ void SettingsWindow::BuildProviders(float x, float w, float& y) {
+     const Config c = CurrentConfig();
+@@ -13192,8 +13231,23 @@ void SettingsWindow::BuildProviders(float x, float w, float& y) {
+                          [&](const char* id) { return ready(id, false); })) {
+             m_providersOpen = {"groq"};
+         }
+     }
++    // The optional HTTPS relay (FlowVoice-like local fork): every built-in
++    // provider's requests go through it while it's set.
++    y += AddText(x, y, w, T(L"Relay URL (optional)", L"URL do relay (opcional)"), 12.5f,
++                 DWRITE_FONT_WEIGHT_SEMI_BOLD, 2) + 6;
++    AddEdit(x, y, w, 34, "relay-url",
++            T(L"https://your-worker.workers.dev/token",
++              L"https://seu-worker.workers.dev/token"),
++            false, false, Utf8ToWide(c.relayUrl));
++    y += 34 + 4;
++    y += AddText(x, y, w,
++                 T(L"All built-in providers (Groq, Gemini, OpenRouter, Mistral, OpenAI) go "
++                   L"through this HTTPS relay when set. Leave empty to connect directly.",
++                   L"Todos os provedores integrados passam por este relay HTTPS quando definido. "
++                   L"Deixe vazio para conectar direto."),
++                 12, DWRITE_FONT_WEIGHT_NORMAL, 2) + 16;
+     // The section, with the marks of the ones working now on its right
+     // (FlowVoice's header): a click goes to its card.
+     const float sectionTop = y;
+     AddSection(x, w, y, T(L"Text and voice", L"Texto e voz"));
+@@ -15618,8 +15672,12 @@ void SettingsWindow::SaveFields() {
+         return;
+     }
+     UpdateConfig([&](Config& c) {
+         for (const auto& [key, value] : fields) {
++            if (key == "relay-url") {
++                c.relayUrl = value;
++                continue;
++            }
+             if (key == "wizard-name") {
+                 c.userName = value;
+                 continue;
+             }

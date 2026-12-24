@@ -2162,6 +2162,10 @@ void SetTrashScale(Plate& p, float s, float tx, float dividerTx) {
 // The little pill under each running app. It's part of its button, so it
 // moves and grows with it; PlaceIndicator undoes that, keeping it at its
 // normal size, centered under the icon, just above the bottom of the dock.
+//
+// While an app reports taskbar progress, Windows shows a progress bar there
+// instead of the pill (the same slot, the same kind of element inside the
+// button), so those are tracked and placed the same way.
 
 // Windows animates and resets the indicator when an app opens, closes or
 // changes focus, which can throw it back to its normal spot under the dock.
@@ -2180,15 +2184,11 @@ struct Indicator {
 
 [[clang::no_destroy]] std::optional<std::list<Indicator>> g_indicators{std::in_place};
 
-void PlaceIndicator(wux::FrameworkElement const& button, float s) {
-    wux::FrameworkElement el{nullptr};
-    for (auto& i : *g_indicators) {
-        if (i.button.get() == button) {
-            el = i.element.get();
-            break;
-        }
-    }
-    if (!el) return;
+// Keeps one indicator-like element (the running pill or the progress bar)
+// at its normal size, centered under the icon, just above the bottom of the
+// dock, undoing the button's scale and vertical offset.
+void PlaceIndicatorEl(wux::FrameworkElement const& el, wux::FrameworkElement const& button,
+                      float s) {
     auto visual = wuxh::ElementCompositionPreview::GetElementVisual(el);
     wuxh::ElementCompositionPreview::SetIsTranslationEnabled(el, true);
 
@@ -2196,6 +2196,9 @@ void PlaceIndicator(wux::FrameworkElement const& button, float s) {
         visual.Scale({1, 1, 1});
         visual.Properties().InsertVector3(L"Translation", {0, 0, 0});
     };
+    // A hidden element (a progress bar the taskbar kept around, say) has no
+    // size; don't ask for frames for it, or the frame loop would never stop.
+    if (el.Visibility() != wux::Visibility::Visible) return reset();
     Plate* p = GetRowPlate(wuxm::VisualTreeHelper::GetParent(button));
     if (!p || s <= 0) return reset();
 
@@ -2227,6 +2230,19 @@ void PlaceIndicator(wux::FrameworkElement const& button, float s) {
     visual.CenterPoint({w / 2, h / 2, 0});
     visual.Scale({1 / s, 1 / s, 1});
     visual.Properties().InsertVector3(L"Translation", {0, ty, 0});
+}
+
+void PlaceIndicator(wux::FrameworkElement const& button, float s) {
+    // A button can have more than one of these at a time (the pill and a
+    // progress bar while Windows swaps between them), so place every one.
+    for (auto& i : *g_indicators) {
+        if (i.button.get() != button) continue;
+        auto el = i.element.get();
+        if (!el) continue;
+        try {
+            PlaceIndicatorEl(el, button, s);
+        } catch (...) {}
+    }
 }
 
 void WatchIndicatorSize(Indicator& indicator) {
@@ -3655,7 +3671,10 @@ void ProcessButton(wux::FrameworkElement const& button) {
         auto name = el.Name();
         if (name == L"Icon") {
             TrackIconImage(el);
-        } else if (name == L"RunningIndicator") {
+        } else if (name == L"RunningIndicator" || name == L"ProgressIndicator") {
+            // Windows shows the progress bar in the pill's place while an app
+            // reports taskbar progress; it's inside the button as well, so it
+            // has to be kept on the dock the same way.
             TrackIndicator(el, button);
             NudgeIndicators();
         } else if ((name == L"BackgroundElement" || name == L"MultiWindowElement") &&

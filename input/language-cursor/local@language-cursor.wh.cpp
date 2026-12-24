@@ -34,8 +34,9 @@ follows the layout of the app you are working in.
 ## When the badge is shown
 
 The badge appears briefly after a keyboard layout change in the same
-focused thread. Changes caused only by switching to another app or window
-are picked up silently.
+focused thread. It also appears when you press a direct layout hotkey
+(Ctrl+Shift+digit), even if that layout is already active. Changes caused
+only by switching to another app or window are picked up silently.
 
 With **Show at the text caret while typing** turned on, the badge moves next to
 the text caret when you start typing, and goes back to the mouse pointer when
@@ -603,7 +604,7 @@ bool ShouldShow(const Settings& settings, bool pointerVisible, bool overText,
     if (settings.mode != Mode::FollowPointer ||
         (settings.hideWhenPointerHidden && !pointerVisible) ||
         (settings.hideInFullScreen && fullscreen)) { return false; }
-    // The badge is shown only briefly after a language switch or a Caps Lock toggle.
+    // The badge is shown only briefly after a language switch, a direct layout hotkey, or a Caps Lock toggle.
     return switched != 0 && now >= switched && now - switched < settings.afterSwitchMs;
 }
 
@@ -942,6 +943,7 @@ class Runtime {
     HWND lastForeground_ = nullptr;
     ULONGLONG stableSince_ = 0;   // when the foreground window/thread last changed
     bool capsKeyDown_ = false;    // physical Caps Lock key state, trigger only
+    bool langHotkeyDown_ = false; // direct language hotkey (Ctrl+Shift+1/2/3) edge
     RECT caret_{};
 
 public:
@@ -1008,6 +1010,18 @@ public:
             bool capsDown = (GetAsyncKeyState(VK_CAPITAL) & 0x8000) != 0;
             if (capsDown && !capsKeyDown_ && known) { switched_ = now; }
             capsKeyDown_ = capsDown;
+            // Direct layout hotkeys (Ctrl+Shift+1/2/3) should show the badge even
+            // when the selected layout is already active.
+            bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            bool langHotkeyDown = false;
+            if (ctrlDown && shiftDown) {
+                for (int vk = '1'; vk <= '3'; ++vk) {
+                    if ((GetAsyncKeyState(vk) & 0x8000) != 0) { langHotkeyDown = true; break; }
+                }
+            }
+            if (langHotkeyDown && !langHotkeyDown_ && known) { switched_ = now; }
+            langHotkeyDown_ = langHotkeyDown;
             // The toggle state is used only for the label mark, never as a trigger.
             bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
             int locks = (settings_.showCapsLock && caps ? kCapsLock : 0) |

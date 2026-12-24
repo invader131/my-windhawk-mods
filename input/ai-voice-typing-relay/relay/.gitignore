@@ -1,0 +1,20 @@
+# dependencies and local state
+node_modules/
+obj/
+dist/
+build/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.log
+*.tmp
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+*.exe
+*.dll
+.opencode-backup.json
+deploy-info.json
