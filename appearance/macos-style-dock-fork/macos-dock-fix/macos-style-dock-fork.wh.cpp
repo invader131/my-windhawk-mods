@@ -1298,7 +1298,7 @@ private:
 
 // CLSID_D2D1Saturation
 constexpr GUID kSaturationId = {
-    0x5cb2d9cf, 0x327d, 0x4b93, {0x8a, 0xaf, 0x8c, 0xe2, 0xab, 0x8c, 0x5b, 0x52}};
+    0x5cb2d9cf, 0x327d, 0x459f, {0xa0, 0xce, 0x40, 0xc0, 0xb2, 0x08, 0x6b, 0xf7}};
 
 // Saturation, the second half of the liquid glass frost (WACOS: blur sigma
 // 16 + saturation 1.65). Described to Composition the same way as the blur.
@@ -1358,25 +1358,34 @@ private:
 wuc::CompositionBrush MakeFrostBrush(wuc::Compositor const& compositor, float amount,
                                      float saturation) {
     auto source = wuc::CompositionEffectSourceParameter(L"Backdrop");
-    if (amount > 0.01f && saturation > 0.01f) {
-        try {
-            auto blur = winrt::make<GaussianBlurEffect>(amount, source);
-            auto effect = winrt::make<SaturationEffect>(saturation, blur);
-            auto brush = compositor.CreateEffectFactory(effect).CreateBrush();
-            brush.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
-            return brush;
-        } catch (...) {
-            Wh_Log(L"Dock glass: blur+saturation unavailable: 0x%08X", winrt::to_hresult());
-        }
-    }
     if (amount > 0.01f) {
         try {
             auto blur = winrt::make<GaussianBlurEffect>(amount, source);
+            if (saturation > 0.01f) {
+                try {
+                    auto effect = winrt::make<SaturationEffect>(saturation, blur);
+                    auto brush = compositor.CreateEffectFactory(effect).CreateBrush();
+                    brush.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
+                    return brush;
+                } catch (...) {
+                    Wh_Log(L"Dock glass: saturation unavailable: 0x%08X", winrt::to_hresult());
+                }
+            }
             auto brush = compositor.CreateEffectFactory(blur).CreateBrush();
             brush.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
             return brush;
         } catch (...) {
             Wh_Log(L"Dock glass: blur unavailable: 0x%08X", winrt::to_hresult());
+        }
+    } else if (saturation > 0.01f) {
+        // No blur, but the colour boost on its own still works.
+        try {
+            auto effect = winrt::make<SaturationEffect>(saturation, source);
+            auto brush = compositor.CreateEffectFactory(effect).CreateBrush();
+            brush.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
+            return brush;
+        } catch (...) {
+            Wh_Log(L"Dock glass: saturation unavailable: 0x%08X", winrt::to_hresult());
         }
     }
     return compositor.CreateBackdropBrush();
@@ -7590,26 +7599,41 @@ bool PackLoaded() {
 
 void CALLBACK DockIconWorkProc(PTP_CALLBACK_INSTANCE, PVOID, PTP_WORK) {
     HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    for (;;) {
-        {
-            std::lock_guard lock(g_dockJob.lock);
-            if (g_dockJob.todo.empty() && !g_dockJob.again) {
-                g_dockJob.running = false;
-                break;
+    std::vector<PackIcon> todo;
+    size_t next = 0;
+    try {
+        for (;;) {
+            {
+                std::lock_guard lock(g_dockJob.lock);
+                if (g_dockJob.todo.empty() && !g_dockJob.again) {
+                    g_dockJob.running = false;
+                    break;
+                }
+                g_dockJob.again = false;
             }
-            g_dockJob.again = false;
+            EnsureIconPack();  // the listing, also when only an icon was queued
+            {
+                std::lock_guard lock(g_dockJob.lock);
+                todo.clear();
+                todo.swap(g_dockJob.todo);
+            }
+            for (next = 0; next < todo.size(); ++next) {
+                std::wstring path;
+                FetchPackIconFile(todo[next], path);
+            }
+            todo.clear();
+            if (HWND w = g_modWindow) PostMessageW(w, kDockIconsMessage, 0, 0);
         }
-        EnsureIconPack();  // the listing, also when only an icon was queued
-        std::vector<PackIcon> todo;
-        {
-            std::lock_guard lock(g_dockJob.lock);
-            todo.swap(g_dockJob.todo);
+    } catch (...) {
+        // Nothing may unwind out of the threadpool callback, and the job must
+        // not stay marked busy: that would stop every later fetch. Put the
+        // icons that were not fetched yet back, so the next queue retries them.
+        std::lock_guard lock(g_dockJob.lock);
+        for (; next < todo.size(); ++next) {
+            g_dockJob.todo.push_back(std::move(todo[next]));
         }
-        for (auto& e : todo) {
-            std::wstring path;
-            FetchPackIconFile(e, path);
-        }
-        if (HWND w = g_modWindow) PostMessageW(w, kDockIconsMessage, 0, 0);
+        todo.clear();
+        g_dockJob.running = false;
     }
     if (SUCCEEDED(co)) CoUninitialize();
 }
@@ -8056,9 +8080,16 @@ void RunScan() {
         int desired = hasUserIcon ? 2 : hasPack ? 1 : 0;
         for (auto& p : previous) {
             if (p->id == id) {
-                if (p->iconSource == desired) {
+                int have;
+                bool pending;
+                {
+                    std::lock_guard lock(g_lock);  // the UI thread rewrites these
+                    have = p->iconSource;
+                    pending = p->packPending;
+                }
+                if (have == desired) {
                     // Its pack icon was still being fetched: try the download again.
-                    if (p->packPending && hasPack) DockIconQueue(&packIcon);
+                    if (pending && hasPack) DockIconQueue(&packIcon);
                     result.push_back(p);
                     return;
                 }
@@ -8103,7 +8134,11 @@ void RunScan() {
         }
         if (!got) {
             got = GrabIcon(item, *app);
-            app->iconSource = desired;  // the kind it's meant to have; not rebuilt on every scan
+            // The kind it's meant to have, so a scan that keeps this app (the
+            // GrabIcon success below) reuses it instead of rebuilding it.
+            // While a pack icon is still pending the pixels are Windows' own
+            // (packPending); RefreshPendingPackIcons swaps the pack icon in.
+            app->iconSource = desired;
         }
         if (got) result.push_back(app);
     };
@@ -9917,9 +9952,18 @@ void RefreshPendingPackIcons() {
     if (!g_lpAutoIcons) return;
     bool changed = false;
     for (auto& a : Apps()) {
-        if (!a || a->folder || !a->packPending) continue;
+        if (!a || a->folder) continue;
+        bool pending;
+        std::wstring name, launch;
+        {
+            std::lock_guard lock(g_lock);  // packPending is rewritten under the lock
+            pending = a->packPending;
+            name = a->name;
+            launch = a->launch;
+        }
+        if (!pending) continue;
         PackIcon pack;
-        if (!PackLookupLoaded(a->name, a->launch, pack)) continue;
+        if (!PackLookupLoaded(name, launch, pack)) continue;
         std::vector<BYTE> px;
         int w = 0, h = 0;
         if (!LoadPackIconPixels(pack, px, w, h, false)) continue;

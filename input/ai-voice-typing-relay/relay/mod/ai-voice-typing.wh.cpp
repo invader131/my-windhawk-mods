@@ -9143,7 +9143,7 @@ __CRT_UUID_DECL(IGlassGraphicsEffectD2D1Interop, 0x2fc57384, 0xa068, 0x44d7, 0xa
 
 // CLSID_D2D1Saturation
 constexpr GUID kGlassSaturationId = {
-    0x5cb2d9cf, 0x327d, 0x4b93, {0x8a, 0xaf, 0x8c, 0xe2, 0xab, 0x8c, 0x5b, 0x52}};
+    0x5cb2d9cf, 0x327d, 0x459f, {0xa0, 0xce, 0x40, 0xc0, 0xb2, 0x08, 0x6b, 0xf7}};
 
 class GlassSaturationEffect
     : public winrt::implements<GlassSaturationEffect,
@@ -9218,7 +9218,11 @@ winrt::Windows::UI::Composition::CompositionBrush MakeGlassFrostBrush(
     } catch (...) {
         Log(L"Glass saturation unavailable");
     }
-    return compositor.CreateHostBackdropBrush();
+    try {
+        return compositor.CreateHostBackdropBrush();
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 const WCHAR kGlassClass[] = L"AIVoiceTypingGlass_" WH_MOD_ID;
