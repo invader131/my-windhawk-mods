@@ -7,7 +7,7 @@
 // @github          https://github.com/zachvdev
 // @include         explorer.exe
 // @architecture    amd64
-// @compilerOptions -ldwmapi -lole32 -loleaut32 -lruntimeobject -lversion -lgdi32 -lshell32 -lshcore -ladvapi32 -ld2d1 -ldwrite -lwindowscodecs -luuid -lpowrprof -lcomctl32 -lhid -lntdll
+// @compilerOptions -ldwmapi -lole32 -loleaut32 -lruntimeobject -lversion -lgdi32 -lshell32 -lshcore -ladvapi32 -ld2d1 -ldwrite -lwindowscodecs -luuid -lpowrprof -lcomctl32 -lhid -lntdll -lwinhttp
 // @license         GPL-3.0
 // ==/WindhawkMod==
 
@@ -113,6 +113,12 @@ remain available).
   default (the hot key can be changed or turned off; the hot corner is off by default),
   like the Launchpad shortcut
   and the hot corners in macOS settings.
+- **macOS icons, automatically.** Each app is looked up in the WACOS icon pack
+  (the one WACOS ships in its repository) by its name and program file, the
+  same way WACOS picks its icons, and gets that macOS-style icon; apps the
+  pack doesn't know keep their own Windows icon. Right-click an app for
+  Use Windows Icon / Use macOS Icon, or Change Icon... to pick any icon from
+  the online catalog.
 
 Folders can't be put inside other folders.
 
@@ -120,8 +126,8 @@ Folders can't be put inside other folders.
 
 - **Launchpad:** the grid (columns and rows, icon size, names), the search
   field, the background blur and darkness, animation, when it closes, whether
-  all installed apps are listed, the hot key and hot corner, and a list of
-  extra app shortcuts.
+  all installed apps are listed and get automatic macOS icons, the hot key and
+  hot corner, and a list of extra app shortcuts.
 - **Dock Panel:** the size of the icons and dock, and the dock's color
   (System, Dark or Light), tint and blur.
 - **Magnification:** how much icons grow, how far from the pointer they
@@ -189,12 +195,15 @@ his "Taskbar auto-hide when maximized" mod (all GPL-3.0).
     - auto: System
     - dark: Dark
     - light: Light
-  - tint: 20
+  - tint: 39
     $name: Tint (0-100)
-    $description: How opaque the dock panel is. (Default = 20)
-  - blur: 35
+    $description: How opaque the dock panel is. (Default = 39, the macOS Tahoe glass tint)
+  - blur: 27
     $name: Blur (0-100)
-    $description: How blurred the dock panel is. (Default = 35)
+    $description: How blurred the dock panel is. (Default = 27, the macOS Tahoe frost)
+  - goldenGate: false
+    $name: Golden Gate glass
+    $description: WACOS Golden Gate look - a soft vertical white sheen on top of the liquid glass (macOS Tahoe has none).
   $name: Dock Panel
 - magnification:
   - amount: 60
@@ -246,6 +255,12 @@ his "Taskbar auto-hide when maximized" mod (all GPL-3.0).
   - clickAnimation: true
     $name: Click animations
     $description: The Launchpad and Recycle Bin icons dip when pressed, and icons in Launchpad dip when pressed.
+  - minimizeAnimation: genie
+    $name: Minimize animation
+    $description: 'Genie: windows minimize into and restore out of their icon on the dock, using the "MacOS Minimize Animation" mod (it has to be installed and enabled). Windows default: the normal taskbar minimize animation.'
+    $options:
+    - genie: Genie
+    - default: Windows default
   $name: Behavior
 - volume:
   - enabled: true
@@ -304,6 +319,9 @@ his "Taskbar auto-hide when maximized" mod (all GPL-3.0).
   - allApps: true
     $name: List all installed apps
     $description: List everything in the Start menu. Off lists only the shortcuts you add.
+  - autoIcons: true
+    $name: Automatic macOS icons
+    $description: Give each app the matching macOS-style icon from the WACOS icon pack (listed from the WACOS repository on GitHub and cached). An icon you picked yourself always wins; right-click an app to switch between its Windows and macOS icon.
   - hotkey: win
     $name: Hot key
     $description: The Windows key by itself opens Launchpad; Windows-key combinations keep working.
@@ -353,6 +371,7 @@ his "Taskbar auto-hide when maximized" mod (all GPL-3.0).
 #include <mmdeviceapi.h>
 #include <tlhelp32.h>
 #include <winternl.h>
+#include <winhttp.h>
 
 #include <algorithm>
 #include <atomic>
@@ -416,6 +435,7 @@ int g_dockTint = 20;           // 0-100
 int g_dockBlur = 35;           // 0-100
 int g_magnificationRange = 55; // 0-100
 int g_dockTheme = 0;           // 0 = System (follows Windows), 1 = dark, 2 = light
+bool g_dockGoldenGate = true;  // WACOS Golden Gate: glass sheen on the plate
 int g_animationMs = 100;
 bool g_showTrash = true;
 bool g_appsDivider = true;
@@ -449,6 +469,7 @@ int g_lpMagnify = 40;
 bool g_lpCloseOnLaunch = true;
 bool g_lpCloseOnClickOutside = true;
 bool g_lpAllApps = true;
+bool g_lpAutoIcons = true;  // macOS icons from the WACOS pack, see "WACOS icon pack"
 int g_lpHotkey = 5;      // 0 = off, 1 = F4, 2 = Ctrl+Alt+Space, 3 = Ctrl+Alt+L, 4 = Win+Shift+W, 5 = Win
 int g_lpHotCorner = 0;   // 0 = off, 1 = top left, 2 = top right, 3 = bottom left, 4 = bottom right
 bool g_lpPinch = true;
@@ -519,8 +540,12 @@ void ComputeSizes() {
     // upward from its bottom edge, so its top ends up
     // bottomGap + (dock - icon) / 2 + scale * icon above the screen's bottom.
     // With little magnification, that's lower than the top of the dock.
+    // The Recycle Bin is drawn larger (kTrashIconScale), so when magnified it
+    // rises higher than any icon; include it, or the top edge of the taskbar
+    // window would cut it.
+    float element = g_showTrash ? std::max(icon, icon * kTrashIconScale) : icon;
     float dockTop = g_dockBottomGap + g_dockHeight;
-    float iconTop = g_dockBottomGap + (g_dockHeight - icon) / 2 + g_scale * icon;
+    float iconTop = g_dockBottomGap + (g_dockHeight - element) / 2 + g_scale * element;
     float highest = std::max(dockTop, iconTop);
 
     // The taskbar is just tall enough for that (+2px so a magnified icon never
@@ -598,8 +623,15 @@ void LaunchpadScanSoon();
 void LaunchpadInit();
 void LaunchpadDestroy();
 void LaunchpadShutdownWork();
-bool LaunchpadModMessage(UINT msg, WPARAM wParam);
+bool LaunchpadModMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 extern std::atomic<bool> g_unloading;
+
+namespace Launchpad {
+void TrackDockIcon(wux::FrameworkElement const& button, wux::FrameworkElement const& icon);
+void PruneDockIcons();
+void RestoreDockIcons();
+void ReapplyDockIcons();
+}  // namespace Launchpad
 
 bool RegisterWindowClass() {
     static bool registered = [] {
@@ -913,6 +945,16 @@ winrt::weak_ref<wux::UIElement> g_rowParent;
 // update below reads them.
 bool g_pointerOver = false;
 bool g_dockExpanded = false;  // icons magnified or about to be (see ClipTaskbars)
+// The plate's Composition backdrop blur drops out while a virtual desktop
+// slides and runs blank for a moment after it lands, so the current desktop
+// id is watched on a timer and the plates' blur visuals are re-created for a
+// short while after every change (see GlassTick).
+constexpr UINT_PTR kGlassTimer = 5;  // on the mod's window
+constexpr ULONGLONG kGlassRefreshMs = 1800;
+constexpr UINT kGlassTickMs = 40;
+BYTE g_lastDesktopId[16] = {};
+bool g_haveDesktopId = false;
+ULONGLONG g_glassRefreshUntil = 0;
 
 // Auto-hide: the dock slides down out of the taskbar window (see
 // ApplyHideOffset) and the pointer is watched to bring it back (see
@@ -929,6 +971,7 @@ float g_lpHideElapsed = 0.0f;
 float g_lpHideDuration = 0.0f;
 bool g_hiddenFull = false;     // completely hidden: the window catches nothing
 void ApplyHideOffset();
+void GlassTick();
 float g_pointerX = 0;
 
 // Which end of the dock stays put as it grows and shrinks, and the most it
@@ -1118,6 +1161,7 @@ void ReleaseIconImage(IconImage const& i) {
 void RestoreIconImages() {
     for (auto& i : *g_iconImages) ReleaseIconImage(i);
     g_iconImages->clear();
+    Launchpad::RestoreDockIcons();
 }
 
 // A visible taskbar button and where it sits inside its row.
@@ -1166,6 +1210,8 @@ std::vector<Icon> GetIcons(wux::UIElement const& parent) {
 // Blur 100 = this much Gaussian blur. 50 gives 30, the same as Windows' own
 // acrylic material.
 constexpr float kMaxBlur = 60;
+// WACOS liquid glass vibrancy: the frost is blurred and boosted in saturation.
+constexpr float kGlassSaturation = 1.65f;
 
 // A Gaussian blur for Windows.UI.Composition. Composition takes effects as
 // descriptions it hands to Direct2D, normally built with the Win2D library;
@@ -1250,10 +1296,97 @@ private:
     winrt::hstring m_name;
 };
 
-// Puts a blurred copy of what's behind `host` inside it, with rounded
-// corners. Returns the corner shape so its radius can be changed later, or
-// nothing when the blur is off.
-wuc::CompositionRoundedRectangleGeometry SetBlurVisual(wux::UIElement const& host, float amount) {
+// CLSID_D2D1Saturation
+constexpr GUID kSaturationId = {
+    0x5cb2d9cf, 0x327d, 0x4b93, {0x8a, 0xaf, 0x8c, 0xe2, 0xab, 0x8c, 0x5b, 0x52}};
+
+// Saturation, the second half of the liquid glass frost (WACOS: blur sigma
+// 16 + saturation 1.65). Described to Composition the same way as the blur.
+class SaturationEffect
+    : public winrt::implements<SaturationEffect, wge::IGraphicsEffect,
+                               wge::IGraphicsEffectSource, IDockGraphicsEffectD2D1Interop> {
+public:
+    SaturationEffect(float saturation, wge::IGraphicsEffectSource const& source)
+        : m_saturation(saturation), m_source(source) {}
+
+    winrt::hstring Name() { return m_name; }
+    void Name(winrt::hstring const& name) { m_name = name; }
+
+    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) override {
+        *id = kSaturationId;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(
+        LPCWSTR name, UINT* index, DOCK_EFFECT_PROPERTY_MAPPING* mapping) override {
+        if (_wcsicmp(name, L"Saturation") != 0) return E_INVALIDARG;
+        *index = 0;
+        *mapping = DOCK_EFFECT_PROPERTY_MAPPING_DIRECT;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) override {
+        *count = 1;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetProperty(UINT index, void** value) override {
+        if (index != 0) return E_INVALIDARG;
+        try {
+            *value = winrt::detach_abi(wf::PropertyValue::CreateSingle(m_saturation));
+            return S_OK;
+        } catch (...) {
+            return winrt::to_hresult();
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetSource(UINT index, void** source) override {
+        if (index != 0) return E_INVALIDARG;
+        winrt::copy_to_abi(m_source, *source);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) override {
+        *count = 1;
+        return S_OK;
+    }
+
+private:
+    float m_saturation;
+    wge::IGraphicsEffectSource m_source;
+    winrt::hstring m_name;
+};
+
+// Liquid glass frost: what's behind the plate, blurred and a little more
+// saturated (macOS vibrancy). Falls back to a plain blur, then to the system
+// backdrop, if an effect isn't available.
+wuc::CompositionBrush MakeFrostBrush(wuc::Compositor const& compositor, float amount,
+                                     float saturation) {
+    auto source = wuc::CompositionEffectSourceParameter(L"Backdrop");
+    if (amount > 0.01f && saturation > 0.01f) {
+        try {
+            auto blur = winrt::make<GaussianBlurEffect>(amount, source);
+            auto effect = winrt::make<SaturationEffect>(saturation, blur);
+            auto brush = compositor.CreateEffectFactory(effect).CreateBrush();
+            brush.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
+            return brush;
+        } catch (...) {
+            Wh_Log(L"Dock glass: blur+saturation unavailable: 0x%08X", winrt::to_hresult());
+        }
+    }
+    if (amount > 0.01f) {
+        try {
+            auto blur = winrt::make<GaussianBlurEffect>(amount, source);
+            auto brush = compositor.CreateEffectFactory(blur).CreateBrush();
+            brush.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
+            return brush;
+        } catch (...) {
+            Wh_Log(L"Dock glass: blur unavailable: 0x%08X", winrt::to_hresult());
+        }
+    }
+    return compositor.CreateBackdropBrush();
+}
+
+// Puts a blurred (and saturated) copy of what's behind `host` inside it, with
+// rounded corners. Returns the corner shape so its radius can be changed
+// later, or nothing when the blur is off.
+wuc::CompositionRoundedRectangleGeometry SetBlurVisual(wux::UIElement const& host, float amount,
+                                                       float saturation) {
     if (amount <= 0) {
         wuxh::ElementCompositionPreview::SetElementChildVisual(host, nullptr);
         return nullptr;
@@ -1261,10 +1394,7 @@ wuc::CompositionRoundedRectangleGeometry SetBlurVisual(wux::UIElement const& hos
     auto hostVisual = wuxh::ElementCompositionPreview::GetElementVisual(host);
     auto compositor = hostVisual.Compositor();
 
-    auto effect = winrt::make<GaussianBlurEffect>(
-        amount, wuc::CompositionEffectSourceParameter(L"Backdrop"));
-    auto brush = compositor.CreateEffectFactory(effect).CreateBrush();
-    brush.SetSourceParameter(L"Backdrop", compositor.CreateBackdropBrush());
+    auto brush = MakeFrostBrush(compositor, amount, saturation);
 
     auto sprite = compositor.CreateSpriteVisual();
     sprite.Brush(brush);
@@ -1320,17 +1450,35 @@ void PressIcon(wux::UIElement const& el, bool down) {
     }
 }
 
-// The plate is two layers in a grid: the blur at the bottom, and the tint and
-// outline on top of it.
+// Liquid glass rim pieces (see BuildRim).
+struct RimPart {
+    wuc::CompositionRoundedRectangleGeometry geometry{nullptr};
+    float inset = 0;
+};
+struct RimGradient {
+    wuc::CompositionLinearGradientBrush brush{nullptr};
+    bool back = false;  // bottom-right corner; the other one is the top-left
+};
+
+// The plate is a stack of layers in a grid: the blur at the bottom, the tint
+// over it, and the liquid glass rim (plus an optional Golden Gate sheen) on
+// top.
 struct Plate {
     winrt::weak_ref<wux::UIElement> row;     // the icons' parent
     winrt::weak_ref<wuxc::Panel> panel;      // the row's parent; the plate lives here
     wuxc::Grid root{nullptr};                // gets positioned and sized
     wuxc::Border blurHost{nullptr};
     wuxc::Border tint{nullptr};
+    wuxc::Border glass{nullptr};  // rim host (and optional Golden Gate sheen)
     winrt::weak_ref<wux::FrameworkElement> frame;  // the taskbar it's in
     wuc::CompositionRoundedRectangleGeometry blurShape{nullptr};
     float appliedBlur = -1;
+    // Liquid glass rim, drawn as Composition shapes in the glass layer.
+    wuc::ShapeVisual rim{nullptr};
+    std::vector<RimPart> rimParts;
+    std::vector<RimGradient> rimGradients;
+    float rimW = -1, rimH = -1, rimRadius = -1;
+    wux::FrameworkElement::SizeChanged_revoker glassSizeChanged;
     float baseLeft = 0, baseWidth = 0;       // size when nothing is magnified
     float top = 0;
     float left = -1, width = -1;             // last applied
@@ -1466,30 +1614,146 @@ void ApplyHiddenState(Button& b, wux::FrameworkElement const& el) {
 // Frosted glass: the desktop behind the dock, blurred (Blur), under a
 // translucent color (Tint), dark or light (Color). The dividers are drawn in
 // the opposite color.
-void ApplyPlateLook(Plate& p) {
-    bool light = g_dockTheme == 2;
-    if (g_dockTheme == 0) {
-        auto panel = p.panel.get();
-        light = panel && panel.ActualTheme() == wux::ElementTheme::Light;
-    }
-    using winrt::Windows::UI::Color;
-    uint8_t alpha = (uint8_t)(g_dockTint * 255 / 100);
-    Color tint = light ? Color{alpha, 245, 245, 247} : Color{alpha, 60, 60, 65};
-    Color border = light ? Color{30, 0, 0, 0} : Color{40, 255, 255, 255};
-    Color line = light ? Color{70, 0, 0, 0} : Color{90, 255, 255, 255};
-    for (auto& divider : {p.divider, p.appsDivider}) {
-        if (divider) divider.Background(wuxm::SolidColorBrush(line));
-    }
-    p.tint.Background(wuxm::SolidColorBrush(tint));
-    p.tint.BorderBrush(wuxm::SolidColorBrush(border));
-    p.tint.BorderThickness({1, 1, 1, 1});
-    p.tint.CornerRadius({g_dockRadius, g_dockRadius, g_dockRadius, g_dockRadius});
+winrt::Windows::UI::Color RimColor(float r, float g, float b, float a) {
+    auto c = [](float v) -> uint8_t {
+        return (uint8_t)std::lround((v <= 0.0f ? 0.0f : (v >= 1.0f ? 1.0f : v)) * 255.0f);
+    };
+    return winrt::Windows::UI::Color{c(a), c(r), c(g), c(b)};
+}
 
+// Keeps the rim strokes on the plate's current size and corner radius.
+void UpdateRimGeometry(Plate& p) {
+    if (!p.rim || !p.glass) return;
+    float w = (float)p.glass.ActualWidth();
+    float h = (float)p.glass.ActualHeight();
+    if (w <= 0 || h <= 0) return;
+    if (std::fabs(w - p.rimW) < 0.05f && std::fabs(h - p.rimH) < 0.05f &&
+        p.rimRadius == g_dockRadius) {
+        return;
+    }
+    p.rimW = w;
+    p.rimH = h;
+    p.rimRadius = g_dockRadius;
+    for (auto& part : p.rimParts) {
+        float iw = std::max(0.0f, w - 2 * part.inset);
+        float ih = std::max(0.0f, h - 2 * part.inset);
+        part.geometry.Offset({part.inset, part.inset});
+        part.geometry.Size({iw, ih});
+        float r = std::max(0.0f, g_dockRadius - part.inset);
+        part.geometry.CornerRadius({r, r});
+    }
+    // The corner highlights run diagonally about this far into the plate
+    // (WACOS vidro.rs: half the short side + 18% of the long one).
+    float span = std::min(w, h) * 0.5f + std::max(w, h) * 0.18f;
+    float d = span / 1.41421356f;
+    float u = d / w, v = d / h;
+    for (auto& g : p.rimGradients) {
+        if (!g.brush) continue;
+        if (g.back) {
+            g.brush.StartPoint({1.0f, 1.0f});
+            g.brush.EndPoint({1.0f - u, 1.0f - v});
+        } else {
+            g.brush.StartPoint({0.0f, 0.0f});
+            g.brush.EndPoint({u, v});
+        }
+    }
+}
+
+// The Tahoe / WACOS liquid glass rim (WACOS vidro.rs border), drawn with
+// Composition shapes above the tint:
+//  1. a light stroke that is brighter at the top and bottom and almost
+//     gone on the sides;
+//  2. a thin dark outline, so the edge stays readable over bright content;
+//  3. specular highlights on the top-left and bottom-right corners, a crisp
+//     inner stroke and a faint second one;
+//  4. a faint hairline all around, so the glass never loses its edge.
+// Static vector strokes: the GPU draws them for free, and only a size or
+// theme change touches them.
+void BuildRim(Plate& p, bool dark) {
+    if (!p.glass) return;
+    auto hostVisual = wuxh::ElementCompositionPreview::GetElementVisual(p.glass);
+    auto compositor = hostVisual.Compositor();
+    if (!p.rim) {
+        p.rim = compositor.CreateShapeVisual();
+        auto size = compositor.CreateExpressionAnimation(L"host.Size");
+        size.SetReferenceParameter(L"host", hostVisual);
+        p.rim.StartAnimation(L"Size", size);
+        wuxh::ElementCompositionPreview::SetElementChildVisual(p.glass, p.rim);
+    }
+    auto shapes = p.rim.Shapes();
+    shapes.Clear();
+    p.rimParts.clear();
+    p.rimGradients.clear();
+    p.rimW = p.rimH = p.rimRadius = -1;
+
+    auto addSolid = [&](float inset, float thickness, winrt::Windows::UI::Color color) {
+        auto geo = compositor.CreateRoundedRectangleGeometry();
+        auto shape = compositor.CreateSpriteShape(geo);
+        shape.StrokeBrush(compositor.CreateColorBrush(color));
+        shape.StrokeThickness(thickness);
+        shape.FillBrush(nullptr);
+        shapes.Append(shape);
+        p.rimParts.push_back({geo, inset});
+    };
+    auto addVertical = [&](float inset, float hi, float lo) {
+        auto brush = compositor.CreateLinearGradientBrush();
+        brush.StartPoint({0.0f, 0.0f});
+        brush.EndPoint({0.0f, 1.0f});
+        brush.ColorStops().Append(compositor.CreateColorGradientStop(0.0f, RimColor(1, 1, 1, hi)));
+        brush.ColorStops().Append(compositor.CreateColorGradientStop(0.35f, RimColor(1, 1, 1, lo)));
+        brush.ColorStops().Append(compositor.CreateColorGradientStop(0.65f, RimColor(1, 1, 1, lo)));
+        brush.ColorStops().Append(
+            compositor.CreateColorGradientStop(1.0f, RimColor(1, 1, 1, hi * 0.75f)));
+        auto geo = compositor.CreateRoundedRectangleGeometry();
+        auto shape = compositor.CreateSpriteShape(geo);
+        shape.StrokeBrush(brush);
+        shape.StrokeThickness(1.0f);
+        shape.FillBrush(nullptr);
+        shapes.Append(shape);
+        p.rimParts.push_back({geo, inset});
+    };
+    auto addSpecular = [&](float inset, float strength, bool back) {
+        // White fading from the corner: 1.0 -> 0.28 at 45% -> 0 (vidro.rs).
+        auto brush = compositor.CreateLinearGradientBrush();
+        brush.ColorStops().Append(
+            compositor.CreateColorGradientStop(0.0f, RimColor(1, 1, 1, strength)));
+        brush.ColorStops().Append(
+            compositor.CreateColorGradientStop(0.45f, RimColor(1, 1, 1, strength * 0.28f)));
+        brush.ColorStops().Append(compositor.CreateColorGradientStop(1.0f, RimColor(1, 1, 1, 0.0f)));
+        auto geo = compositor.CreateRoundedRectangleGeometry();
+        auto shape = compositor.CreateSpriteShape(geo);
+        shape.StrokeBrush(brush);
+        shape.StrokeThickness(1.0f);
+        shape.FillBrush(nullptr);
+        shapes.Append(shape);
+        p.rimParts.push_back({geo, inset});
+        p.rimGradients.push_back({brush, back});
+    };
+
+    addVertical(0.5f, dark ? 0.24f : 0.42f, dark ? 0.06f : 0.12f);
+    addSolid(0.5f, 1.0f, RimColor(0, 0, 0, dark ? 0.38f : 0.10f));
+    float gain = dark ? 0.75f : 0.95f;
+    float lit = 0.42f * gain, back = 0.20f * gain;
+    for (int i = 0; i < 2; i++) {
+        float inset = 1.0f + (float)i;
+        float k = i == 0 ? 0.85f : 0.10f;
+        addSpecular(inset, lit * k, false);
+        addSpecular(inset, back * k, true);
+    }
+    addSolid(1.0f, 1.0f, RimColor(1, 1, 1, dark ? 0.16f : 0.22f));
+    UpdateRimGeometry(p);
+}
+
+// The plate's frost: a blurred, slightly more saturated copy of what is
+// behind the taskbar, with the tint and rim layered on top.
+void RefreshPlateBlur(Plate& p) {
+    // WACOS liquid glass frost: the Blur setting gives the blur sigma
+    // (100 = 60, 27 = ~16 like WACOS), backed by a 1.65x saturation boost.
     float blur = g_dockBlur * kMaxBlur / 100;
     if (blur != p.appliedBlur) {
         p.appliedBlur = blur;
         try {
-            p.blurShape = SetBlurVisual(p.blurHost, blur);
+            p.blurShape = SetBlurVisual(p.blurHost, blur, kGlassSaturation);
         } catch (...) {
             p.blurShape = nullptr;
             Wh_Log(L"Dock blur failed: 0x%08X %s", winrt::to_hresult(),
@@ -1498,6 +1762,60 @@ void ApplyPlateLook(Plate& p) {
     } else if (p.blurShape) {
         p.blurShape.CornerRadius({g_dockRadius, g_dockRadius});
     }
+}
+
+void ApplyPlateLook(Plate& p) {
+    bool light = g_dockTheme == 2;
+    if (g_dockTheme == 0) {
+        auto panel = p.panel.get();
+        light = panel && panel.ActualTheme() == wux::ElementTheme::Light;
+    }
+    using winrt::Windows::UI::Color;
+    uint8_t alpha = (uint8_t)(g_dockTint * 255 / 100);
+    // macOS 26 Tahoe dock glass tint (WACOS dock.rs glass_tint): neutral grey,
+    // darker in dark mode and lighter in light mode.
+    Color tint = light ? Color{alpha, 143, 143, 145} : Color{alpha, 71, 71, 74};
+    Color line = light ? Color{70, 0, 0, 0} : Color{90, 255, 255, 255};
+    for (auto& divider : {p.divider, p.appsDivider}) {
+        if (divider) divider.Background(wuxm::SolidColorBrush(line));
+    }
+    p.tint.Background(wuxm::SolidColorBrush(tint));
+    // The rim is drawn by BuildRim: it needs a dark outer line and light
+    // strokes at once, which a single XAML border can't do.
+    p.tint.BorderThickness({0, 0, 0, 0});
+    p.tint.BorderBrush(nullptr);
+    p.tint.CornerRadius({g_dockRadius, g_dockRadius, g_dockRadius, g_dockRadius});
+    if (p.glass) {
+        // The glass layer hosts the rim, so it must always be there.
+        p.glass.Visibility(wux::Visibility::Visible);
+        // Golden Gate sheen, off by default: Tahoe's glass has no white
+        // highlight across the top.
+        try {
+            if (g_dockGoldenGate) {
+                wuxm::LinearGradientBrush sheen;
+                wuxm::GradientStop gs0; gs0.Color(light ? Color{26, 255, 255, 255} : Color{34, 255, 255, 255}); gs0.Offset(0.0f);
+                wuxm::GradientStop gs1; gs1.Color(light ? Color{8, 255, 255, 255} : Color{12, 255, 255, 255}); gs1.Offset(0.45f);
+                wuxm::GradientStop gs2; gs2.Color(Color{0, 255, 255, 255}); gs2.Offset(1.0f);
+                sheen.StartPoint({0.5f, 0.0f});
+                sheen.EndPoint({0.5f, 1.0f});
+                sheen.GradientStops().Append(gs0);
+                sheen.GradientStops().Append(gs1);
+                sheen.GradientStops().Append(gs2);
+                p.glass.Background(sheen);
+                p.glass.CornerRadius({g_dockRadius, g_dockRadius, g_dockRadius, g_dockRadius});
+            } else {
+                p.glass.Background(nullptr);
+            }
+        } catch (...) {
+        }
+        try {
+            BuildRim(p, !light);
+        } catch (...) {
+            Wh_Log(L"Dock rim failed: 0x%08X", winrt::to_hresult());
+        }
+    }
+
+    RefreshPlateBlur(p);
 }
 
 void StartTrash();
@@ -1576,13 +1894,15 @@ void EnsurePlate(wux::FrameworkElement const& button) {
     root.IsHitTestVisible(false);
     wuxc::Border blurHost;
     wuxc::Border tint;
+    wuxc::Border glass;
     root.Children().Append(blurHost);
     root.Children().Append(tint);  // later children draw on top
+    root.Children().Append(glass);  // Golden Gate sheen, above the tint
     // Placed exactly, not rounded to whole pixels. The plate's left edge and
     // width are set separately, and each rounded on its own made the right
     // edge wobble by a pixel while the left one moved (see ApplyPlate).
     for (wux::FrameworkElement el : {wux::FrameworkElement(root), wux::FrameworkElement(blurHost),
-                                     wux::FrameworkElement(tint)}) {
+                                     wux::FrameworkElement(tint), wux::FrameworkElement(glass)}) {
         el.UseLayoutRounding(false);
     }
 
@@ -1598,6 +1918,7 @@ void EnsurePlate(wux::FrameworkElement const& button) {
     p.root = root;
     p.blurHost = blurHost;
     p.tint = tint;
+    p.glass = glass;
 
     auto onSize = [](wf::IInspectable const&, wux::SizeChangedEventArgs const&) {
         MarkPlatesDirty();
@@ -1612,6 +1933,12 @@ void EnsurePlate(wux::FrameworkElement const& button) {
         winrt::auto_revoke, [](wux::FrameworkElement const&, wf::IInspectable const&) {
             for (auto& plate : *g_plates) {
                 try { ApplyPlateLook(plate); } catch (...) {}
+            }
+        });
+    p.glassSizeChanged = glass.SizeChanged(
+        winrt::auto_revoke, [](wf::IInspectable const&, wux::SizeChangedEventArgs const&) {
+            for (auto& plate : *g_plates) {
+                try { UpdateRimGeometry(plate); } catch (...) {}
             }
         });
     Wh_Log(L"Dock plate added");
@@ -1845,11 +2172,14 @@ void MeasurePlate(Plate& p) {
 }
 
 // Position the plate, widened by `extra` px in all, `extraLeft` of it to the
-// left.
+// left. Its height stays the dock's resting height: magnified icons rise above
+// it, as they do on a Mac, and the taskbar window is tall enough (and its
+// region open) for them to do so without being cut.
 bool g_platesMoved = false;  // a plate changed size or position (see OnFrame)
 
 void ApplyPlate(Plate& p, float extraLeft, float extra) {
     if (!p.root) return;
+    try { UpdateRimGeometry(p); } catch (...) {}
     float left = p.baseLeft - extraLeft;
     float width = p.baseWidth + extra;
     if (std::fabs(left - p.left) > 0.25f || std::fabs(width - p.width) > 0.25f) {
@@ -1866,8 +2196,16 @@ void RemovePlates() {
         p.rowSizeChanged.revoke();
         p.panelSizeChanged.revoke();
         p.panelThemeChanged.revoke();
+        p.glassSizeChanged.revoke();
         if (p.blurHost) {
             try { wuxh::ElementCompositionPreview::SetElementChildVisual(p.blurHost, nullptr); }
+            catch (...) {}
+        }
+        if (p.rim) {
+            try { p.rim.Shapes().Clear(); } catch (...) {}
+        }
+        if (p.glass) {
+            try { wuxh::ElementCompositionPreview::SetElementChildVisual(p.glass, nullptr); }
             catch (...) {}
         }
         p.trashTapped.revoke();
@@ -2367,6 +2705,8 @@ bool g_frameRunning = false;
 std::chrono::steady_clock::time_point g_lastFrame;
 
 void ScanTaskbars();
+void ClipTaskbars();
+void GeniePublishProps();  // see "Genie minimize integration"
 
 void StopFrames() {
     if (!g_frameRunning) return;
@@ -2414,6 +2754,7 @@ void OnFrame() {
             }
         }
         ScheduleOverWindows(false);  // the taskbar may have changed size
+        try { GeniePublishProps(); } catch (...) {}
     }
 
     // While the pointer is over the dock, keep following live drag/reorder
@@ -2439,7 +2780,15 @@ void OnFrame() {
         }
     }
 
-    // 1. Move each icon's scale toward its target.
+    // 1. Move each icon's scale toward its target. While the mouse button is
+    //    held down over the dock the icons hold still: a press that lands as
+    //    they start to magnify (a click right after the dock appears, e.g. on
+    //    a minimized window's icon) would otherwise release on a different
+    //    button once they spread, and the click would be lost - the "click
+    //    twice" to restore a minimized window. Holding the layout still keeps
+    //    press and release on the same button; the magnification resumes on
+    //    release.
+    bool heldDown = g_pointerOver && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     bool settled = g_platesDirtyFrames == 0 && g_indicatorFrames == 0;
     g_frameScales.resize(g_row.size());
     for (size_t i = 0; i < g_row.size(); i++) {
@@ -2455,22 +2804,19 @@ void OnFrame() {
             }
         }
 
-        float s = item.scale + (target - item.scale) * alpha;
-        if (std::fabs(target - s) < 0.001f) {
-            s = target;
+        float s;
+        if (heldDown) {
+            s = item.scale;
+            if (std::fabs(target - s) >= 0.001f) settled = false;
         } else {
-            settled = false;
+            s = item.scale + (target - item.scale) * alpha;
+            if (std::fabs(target - s) < 0.001f) {
+                s = target;
+            } else {
+                settled = false;
+            }
         }
         g_frameScales[i] = s;
-    }
-
-    // While the pointer is on the dock or icons are still magnified, the
-    // taskbar isn't clipped (see ClipTaskbars).
-    bool expanded = g_pointerOver;
-    for (float scale : g_frameScales) expanded |= scale > 1.0f;
-    if (expanded != g_dockExpanded) {
-        g_dockExpanded = expanded;
-        ScheduleOverWindows(false);
     }
 
     // 2. Spread: each icon is pushed right by the extra width of the icons
@@ -2485,7 +2831,7 @@ void OnFrame() {
     for (size_t i = 0; i < g_row.size(); i++) {
         total += (g_frameScales[i] - 1.0f) * g_row[i].width;
     }
-    if (g_pointerOver) {
+    if (g_pointerOver && !heldDown) {
         if (!g_row.empty()) {
             float middle = (g_row.front().center - g_row.front().width / 2 +
                             g_row.back().center + g_row.back().width / 2) / 2;
@@ -2568,6 +2914,30 @@ void OnFrame() {
         }
     }
 
+    // While the pointer is on the dock or icons are still magnified, the
+    // taskbar window's region has to leave the dock's column open all the way
+    // up. Its top edge otherwise sits exactly at the plate's top (where the
+    // resting strip ends), and cuts every icon that rises above the plate.
+    // Apply the region in this same frame, after the plate has been widened:
+    // the posted update in ScheduleOverWindows can arrive a frame late, and a
+    // magnified icon would be sliced along the strip's edge until it did.
+    bool expanded = g_pointerOver;
+    for (float scale : g_frameScales) expanded |= scale > 1.0f;
+    bool clipNow = false;
+    if (expanded != g_dockExpanded) {
+        g_dockExpanded = expanded;
+        clipNow = true;
+        ScheduleOverWindows(false);
+    }
+    if (g_platesMoved) {
+        g_platesMoved = false;
+        if (g_dockExpanded) clipNow = true;
+        try { GeniePublishProps(); } catch (...) {}
+    }
+    if (clipNow) {
+        try { ClipTaskbars(); } catch (...) {}
+    }
+
     // 5. Auto-hide: slide the dock out of (or back into) the window.
     float hideTarget = ((g_autoHide && g_dockHidden) || g_launchpadOpen) ? 1.0f : 0.0f;
     if (g_lpHideAnimationActive && std::fabs(hideTarget - g_lpHideTo) < 0.001f) {
@@ -2603,13 +2973,6 @@ void OnFrame() {
     if (hiddenFull != g_hiddenFull) {
         g_hiddenFull = hiddenFull;
         ScheduleOverWindows(false);  // nothing to catch clicks while hidden
-    }
-
-    // The taskbar window is cut down to the dock while it's magnified; follow
-    // the plate as it grows and shrinks.
-    if (g_platesMoved) {
-        g_platesMoved = false;
-        if (g_dockExpanded) ScheduleOverWindows(false);
     }
 
     // Work may have been queued during this frame (an indicator nudged from
@@ -3667,10 +4030,13 @@ void ProcessButton(wux::FrameworkElement const& button) {
     ApplyButtonWidth(b, button);
     ApplyIconColumn(b);
     ApplyToolTip(b, button);
+    auto type = winrt::get_class_name(button);
+    bool taskListButton = type == L"Taskbar.TaskListButton";
     auto visit = [&](wux::FrameworkElement const& el) {
         auto name = el.Name();
         if (name == L"Icon") {
             TrackIconImage(el);
+            if (taskListButton) Launchpad::TrackDockIcon(button, el);
         } else if (name == L"RunningIndicator" || name == L"ProgressIndicator") {
             // Windows shows the progress bar in the pill's place while an app
             // reports taskbar progress; it's inside the button as well, so it
@@ -3684,7 +4050,7 @@ void ProcessButton(wux::FrameworkElement const& button) {
         return true;
     };
     ForEachDescendant(button, 6, visit);
-    if (winrt::get_class_name(button) == L"Taskbar.ExperienceToggleButton") {
+    if (type == L"Taskbar.ExperienceToggleButton") {
         SetUpLaunchpadButton(button);
     }
 }
@@ -3885,6 +4251,7 @@ void ScanTaskbars() {
                    g_frames.end());
     g_buttons->remove_if([](Button const& b) { return !b.element.get(); });
     g_iconImages->remove_if([](IconImage const& i) { return !i.element.get(); });
+    Launchpad::PruneDockIcons();
     g_indicators->remove_if([](Indicator const& i) { return !i.element.get(); });
 
     auto visit = [](wux::FrameworkElement const& el) {
@@ -3949,6 +4316,12 @@ void OnTaskbarPointerMoved(wux::FrameworkElement const& frame,
     if (g_rowParent.get() != row) BuildRow(row);
     g_pointerX = e.GetCurrentPoint(row).Position().X;
     g_pointerOver = true;
+    // Open the dock's column in the taskbar window's region right away, before
+    // the first frame scales any icon above the plate (see OnFrame).
+    if (!g_dockExpanded) {
+        g_dockExpanded = true;
+        try { ClipTaskbars(); } catch (...) {}
+    }
     StartFrames();
 }
 
@@ -3978,8 +4351,11 @@ void ApplyHideOffset() {
 }
 
 void UnhookThumbnails();
+void GenieCleanup();  // see "Genie minimize integration"
 
 void ResetAll() {
+    if (HWND w = g_modWindow) KillTimer(w, kGlassTimer);
+    g_glassRefreshUntil = 0;
     UnhookThumbnails();
     try { ReleaseLaunchpadButtons(); } catch (...) {}
     LaunchpadDestroy();
@@ -4009,6 +4385,7 @@ void ResetAll() {
     RestoreIndicators();
     RestoreTrayRows();
     RemoveAppBars();
+    GenieCleanup();
     ClipTaskbars();  // unclipped, as g_unloading is set
     if (HWND w = g_modWindow.exchange(nullptr)) {
         SharedRaw::Shutdown(w);  // hands the raw mouse input to the other mod, if it needs it
@@ -5070,7 +5447,11 @@ int StripHeight(UINT dpi) {
 }
 
 // What each taskbar window was last cut down to (see ClipTaskbars).
-std::vector<std::pair<HWND, std::vector<RECT>>> g_clipped;
+struct ClipState {
+    std::vector<RECT> rects;
+};
+std::vector<std::pair<HWND, ClipState>> g_clipped;
+
 // Where the dock is in each taskbar window, left to right in its pixels.
 std::vector<std::pair<HWND, std::pair<int, int>>> g_dockColumns;
 
@@ -5147,11 +5528,14 @@ void ClipTaskbars() {
         }
         if (g_autoHide && g_hiddenFull) rects = {RECT{0, 0, 0, 0}};  // hidden: nothing
 
+        ClipState state;
+        state.rects = std::move(rects);
+
         // Skip when it's what's already set (and Windows hasn't reset it).
-        auto same = [&](std::vector<RECT> const& a) {
-            if (a.size() != rects.size()) return false;
-            for (size_t i = 0; i < a.size(); i++) {
-                if (!EqualRect(&a[i], &rects[i])) return false;
+        auto same = [&](ClipState const& a) {
+            if (a.rects.size() != state.rects.size()) return false;
+            for (size_t i = 0; i < state.rects.size(); i++) {
+                if (!EqualRect(&a.rects[i], &state.rects[i])) return false;
             }
             return true;
         };
@@ -5160,15 +5544,54 @@ void ClipTaskbars() {
         }
 
         HRGN region = CreateRectRgn(0, 0, 0, 0);
-        for (auto& r : rects) {
+        for (auto& r : state.rects) {
             HRGN part = CreateRectRgnIndirect(&r);
-            CombineRgn(region, region, part, RGN_OR);
-            DeleteObject(part);
+            if (part) {
+                CombineRgn(region, region, part, RGN_OR);
+                DeleteObject(part);
+            }
         }
         SetWindowRgn(tb, region, TRUE);  // the window owns the region now
         forget();
-        g_clipped.push_back({tb, rects});
+        g_clipped.push_back({tb, std::move(state)});
     });
+}
+
+// The Composition backdrop behind the plate goes blank while a virtual
+// desktop slides in or out, and stays blank for a moment after the new
+// desktop lands. The current desktop id is watched here, and for a short
+// while after every change the plates' blur visuals are re-created so the
+// frost comes back as soon as the backdrop does.
+bool ReadCurrentDesktopId(BYTE out[16]) {
+    DWORD size = 16;
+    return RegGetValueW(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\"
+                        L"VirtualDesktops",
+                        L"CurrentVirtualDesktop", RRF_RT_REG_BINARY, nullptr, out,
+                        &size) == ERROR_SUCCESS &&
+           size == 16;
+}
+
+void GlassTick() {
+    if (g_unloading) return;
+    ULONGLONG now = GetTickCount64();
+    BYTE id[16];
+    if (ReadCurrentDesktopId(id) &&
+        (!g_haveDesktopId || memcmp(id, g_lastDesktopId, sizeof(id)) != 0)) {
+        memcpy(g_lastDesktopId, id, sizeof(id));
+        g_haveDesktopId = true;
+        g_glassRefreshUntil = now + kGlassRefreshMs;
+    }
+    static ULONGLONG nextRefresh = 0;
+    if (now < g_glassRefreshUntil && g_plates && now >= nextRefresh) {
+        nextRefresh = now + 250;
+        for (auto& p : *g_plates) {
+            try {
+                p.appliedBlur = -1;
+                RefreshPlateBlur(p);
+            } catch (...) {}
+        }
+    }
 }
 
 // ---- Auto-hide: watching the pointer ----
@@ -5195,6 +5618,9 @@ bool g_pointerAtEdge = false; // as of the last tick
 bool g_edgeByMouse = false;   // the pointer got to the edge with a mouse, not a touchpad
 ULONGLONG g_leaveSince = 0;   // when the pointer left the dock
 bool g_needEdgeRelease = false;  // just hidden with the pointer on the edge
+// Set by the MacOS Minimize Animation mod (WinMac.Dock.GenieReveal.v1): keep
+// the dock shown until the genie animation has finished.
+ULONGLONG g_genieRevealUntil = 0;
 
 // True when the Start menu (or Start's search) is the foreground window.
 bool IsStartMenuWindow(HWND w) {
@@ -5290,6 +5716,18 @@ void SetDockHidden(bool hidden) {
     g_dockHidden = hidden;
     g_edgeSince = g_leaveSince = 0;
     g_pushAccum = 0;
+    if (!hidden && g_hideProgress > 0.5f) {
+        // Coming back from (nearly) hidden: put the dock straight on screen
+        // instead of sliding it up. A click right as it appears (restoring a
+        // minimized window from a hidden dock) then lands on its icon instead
+        // of on the still-moving content, which ate the click.
+        g_hideProgress = 0;
+        ApplyHideOffset();
+        if (g_hiddenFull) {
+            g_hiddenFull = false;
+            ScheduleOverWindows(false);
+        }
+    }
     StartFrames();
 }
 
@@ -5387,7 +5825,15 @@ void AutoHideTick() {
     g_pointerAtEdge = atEdge;
     ULONGLONG now = GetTickCount64();
     HWND foreground = GetForegroundWindow();
-    if (IsStartMenuWindow(foreground) || IsTaskViewWindow(foreground)) {
+    bool revealing = g_genieRevealUntil && now < g_genieRevealUntil;
+    if (g_genieRevealUntil && !revealing) g_genieRevealUntil = 0;
+    if (revealing) {
+        // A minimize/restore/launch genie is heading for the dock: show it and
+        // keep it up until the animation is done (it posts the hold time).
+        SetDockHidden(false);
+        g_needEdgeRelease = false;
+        g_leaveSince = g_edgeSince = 0;
+    } else if (IsStartMenuWindow(foreground) || IsTaskViewWindow(foreground)) {
         // Start menu or Task View open: show the dock and keep it shown.
         SetDockHidden(false);
         g_needEdgeRelease = false;
@@ -5512,6 +5958,7 @@ void UpdateOverWindows() {
         ApplyAutoHide();
         if (HWND w = g_modWindow) {
             SetTimer(w, kHealTimer, 1000, nullptr);
+            SetTimer(w, kGlassTimer, kGlassTickMs, nullptr);  // desktop watch
             if (g_hideThumbnails) SetTimer(w, kThumbTimer, 20, nullptr);
             else KillTimer(w, kThumbTimer);
             if (g_autoHide) {
@@ -5570,6 +6017,10 @@ constexpr UINT kAddMessage = WM_APP + 6;
 constexpr UINT kAddDoneMessage = WM_APP + 8;  // to the mod's window, from the file dialog
 constexpr UINT kFrameMessage = WM_APP + 7;  // to the Launchpad window, once per screen refresh
 constexpr UINT kPinchMessage = WM_APP + 9;
+constexpr UINT kCatalogMessage = WM_APP + 10;    // to the mod's window, when the icon catalog has loaded
+constexpr UINT kPickIconMessage = WM_APP + 11;   // a catalog icon's pixels for the picker are ready
+constexpr UINT kPickApplyMessage = WM_APP + 12;  // the chosen icon has been saved for the app
+constexpr UINT kDockIconsMessage = WM_APP + 13;  // to the mod's window, when the dock's icons can be applied
 constexpr int kIconPx = 160;             // icons are loaded this big
 constexpr GUID kBhidEnumItems = {0x94f60519, 0x2850, 0x4924,
                                  {0xaa, 0x5a, 0xd1, 0x5e, 0x84, 0x86, 0x80, 0x39}};
@@ -5583,6 +6034,8 @@ struct App {
     std::wstring lower;     // name, lowercase, for searching
     std::wstring launch;    // what ShellExecute opens
     bool custom = false;    // added by the user
+    int iconSource = 0;     // 0 Windows' own icon, 1 from the WACOS pack, 2 picked by the user
+    bool packPending = false;  // its pack icon is still being downloaded (see RefreshPendingPackIcons)
     int w = 0, h = 0;
     std::vector<BYTE> pixels;  // premultiplied BGRA, top row first
     // Used on the Launchpad thread only:
@@ -5595,6 +6048,11 @@ struct App {
     // Launchpad window, and isn't in g_apps.
     bool folder = false;
     std::vector<std::shared_ptr<App>> kids;  // the apps in the folder, in order
+    // Icon picker (see "Icon picker"): this is a catalog entry, not an app, and
+    // how its icon is coming along: 0 idle, 1 loading, 2 ready, 3 failed.
+    int pickEntry = -1;  // the entry's index in the catalog
+    int pickState = 0;
+    int pickApply = 0;  // the last apply request: 0 none, 1 saved, 2 failed
 };
 using AppPtr = std::shared_ptr<App>;
 
@@ -5729,6 +6187,1778 @@ void SaveFolders(std::vector<FolderDef> const& folders) {
     SaveList(L"lp_folders", lines);
 }
 
+// ---- Online icon catalog (WACOS "wacos-macos-icons") ----
+// The same catalog WACOS's icon picker reads: a static index.json on GitHub
+// Pages listing the Tahoe Glass, MacTahoe and WhiteSur icon sets, plus a
+// per-user disk cache. Ported from rust-teste/comum/src/icones_online.rs.
+//
+// The safety properties of the original are kept: HTTPS only, the catalog
+// host only (every redirect re-checked, redirects followed by hand, at most
+// 3), byte caps and timeouts. Nothing else is sent to the network.
+
+constexpr PCWSTR kCatalogIndexUrl =
+    L"https://badalemo.github.io/wacos-macos-icons/index.json";
+constexpr PCWSTR kCatalogHost = L"badalemo.github.io";
+constexpr size_t kMaxIndexBytes = 16u << 20;
+constexpr size_t kMaxIconBytes = 8u << 20;
+constexpr int kCatalogMaxRedirects = 3;
+constexpr ULONGLONG kCatalogTtlMs = 24ull * 60 * 60 * 1000;
+
+std::wstring TrimWs(std::wstring const& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && iswspace(s[a])) a++;
+    while (b > a && iswspace(s[b - 1])) b--;
+    return s.substr(a, b - a);
+}
+
+std::wstring LowerAscii(std::wstring s) {
+    for (auto& c : s) {
+        if (c >= L'A' && c <= L'Z') c += 32;
+    }
+    return s;
+}
+
+std::string Utf8Of(std::wstring const& s) {
+    if (s.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out((size_t)n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+std::wstring Utf8ToWide(BYTE const* data, size_t size) {
+    if (!size) return {};
+    if (size >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) {
+        data += 3;
+        size -= 3;
+    }
+    int n = MultiByteToWideChar(CP_UTF8, 0, (PCCH)data, (int)size, nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, (PCCH)data, (int)size, out.data(), n);
+    return out;
+}
+
+// ---- WinHTTP: one GET, HTTPS only, the known hosts only ----
+
+// The only hosts the mod talks to, each one only under its own path: the
+// icon catalog, and the WACOS repository's icon pack (its listing through the
+// GitHub API, the PNGs from raw.githubusercontent.com).
+bool CatalogHostAllowed(std::wstring const& hostLower, std::wstring const& path) {
+    if (hostLower == kCatalogHost) return path.rfind(L"/wacos-macos-icons/", 0) == 0;
+    if (hostLower == L"api.github.com") {
+        return path.rfind(L"/repos/renzyxreal/WacOS/contents/icones/", 0) == 0;
+    }
+    if (hostLower == L"raw.githubusercontent.com") {
+        return path.rfind(L"/renzyxreal/WacOS/", 0) == 0;
+    }
+    return false;
+}
+
+struct CatalogUrl {
+    std::wstring host, path;
+};
+
+bool ParseCatalogUrl(std::wstring const& url, CatalogUrl& out) {
+    if (url.size() < 10 || url.size() > 2048) return false;
+    for (wchar_t c : url) {
+        if (c <= 0x20 || c == 0x7F) return false;
+    }
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    WCHAR host[256]{}, path[1536]{}, extra[512]{}, user[128]{}, pass[128]{};
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = ARRAYSIZE(host);
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = ARRAYSIZE(path);
+    uc.lpszExtraInfo = extra;
+    uc.dwExtraInfoLength = ARRAYSIZE(extra);
+    uc.lpszUserName = user;
+    uc.dwUserNameLength = ARRAYSIZE(user);
+    uc.lpszPassword = pass;
+    uc.dwPasswordLength = ARRAYSIZE(pass);
+    if (!WinHttpCrackUrl(url.c_str(), (DWORD)url.size(), 0, &uc)) return false;
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS || uc.nPort != INTERNET_PORT(443)) return false;
+    if (uc.dwUserNameLength || uc.dwPasswordLength) return false;
+    if (!uc.dwHostNameLength) return false;
+    std::wstring h(host, uc.dwHostNameLength);
+    std::wstring p(path, uc.dwUrlPathLength);
+    if (uc.dwExtraInfoLength) {
+        std::wstring x(extra, uc.dwExtraInfoLength);
+        if (p.size() < x.size() || p.compare(p.size() - x.size(), x.size(), x) != 0) p += x;
+    }
+    if (p.empty()) p = L"/";
+    if (!CatalogHostAllowed(LowerAscii(h), p)) return false;
+    out.host = std::move(h);
+    out.path = std::move(p);
+    return true;
+}
+
+bool ResolveCatalogRedirect(std::wstring const& current, std::wstring const& location,
+                            std::wstring& out) {
+    std::wstring t = TrimWs(location);
+    if (t.empty() || t.size() > 1800) return false;
+    if (LowerAscii(t).rfind(L"https://", 0) == 0) {
+        out = t;
+        return true;
+    }
+    if (t.rfind(L"//", 0) == 0) {
+        out = L"https:" + t;
+        return true;
+    }
+    size_t scheme = current.find(L"://");
+    size_t hostEnd = scheme == std::wstring::npos ? std::wstring::npos
+                                                   : current.find(L'/', scheme + 3);
+    std::wstring origin = hostEnd == std::wstring::npos ? current : current.substr(0, hostEnd);
+    if (t[0] == L'/') {
+        out = origin + t;
+        return true;
+    }
+    std::wstring dir =
+        hostEnd == std::wstring::npos ? current + L"/" : current.substr(0, current.rfind(L'/') + 1);
+    out = dir + t;
+    return true;
+}
+
+// Blocking; run it on a worker thread. The body is capped at `maxBytes`.
+bool CatalogHttpGet(std::wstring url, size_t maxBytes, std::vector<BYTE>& body) {
+    HINTERNET session = WinHttpOpen(L"WacOS-IconPicker/1.0 (Windhawk Dock)",
+                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) {
+        session = WinHttpOpen(L"WacOS-IconPicker/1.0 (Windhawk Dock)", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (!session) return false;
+    bool ok = false;
+    CatalogUrl cur;
+    if (!ParseCatalogUrl(url, cur)) {
+        WinHttpCloseHandle(session);
+        return false;
+    }
+    for (int hop = 0; hop <= kCatalogMaxRedirects && !ok; hop++) {
+        HINTERNET conn = WinHttpConnect(session, cur.host.c_str(), 443, 0);
+        if (!conn) break;
+        HINTERNET req = WinHttpOpenRequest(conn, L"GET", cur.path.c_str(), nullptr,
+                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                           WINHTTP_FLAG_SECURE);
+        if (!req) {
+            WinHttpCloseHandle(conn);
+            break;
+        }
+        WinHttpSetTimeouts(req, 8000, 8000, 12000, 15000);
+        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
+        DWORD status = 0, statusSize = sizeof(status);
+        bool gotStatus = false;
+        if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0,
+                               0) &&
+            WinHttpReceiveResponse(req, nullptr)) {
+            gotStatus = WinHttpQueryHeaders(req,
+                                            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize,
+                                            WINHTTP_NO_HEADER_INDEX) != FALSE;
+        }
+        if (gotStatus &&
+            (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
+            WCHAR loc[1536]{};
+            DWORD locSize = sizeof(loc);
+            std::wstring next;
+            if (WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, loc,
+                                    &locSize, WINHTTP_NO_HEADER_INDEX) &&
+                ResolveCatalogRedirect(url, loc, next) &&
+                ParseCatalogUrl(next, cur)) {
+                url = next;
+                WinHttpCloseHandle(req);
+                WinHttpCloseHandle(conn);
+                continue;
+            }
+        } else if (gotStatus && status >= 200 && status < 300) {
+            std::vector<BYTE> data;
+            bool bad = false;
+            for (;;) {
+                DWORD avail = 0;
+                if (!WinHttpQueryDataAvailable(req, &avail)) {
+                    bad = true;
+                    break;
+                }
+                if (!avail) break;
+                if (data.size() + avail > maxBytes) {
+                    bad = true;
+                    break;
+                }
+                size_t old = data.size();
+                data.resize(old + avail);
+                DWORD got = 0;
+                if (!WinHttpReadData(req, data.data() + old, avail, &got)) {
+                    bad = true;
+                    break;
+                }
+                data.resize(old + got);
+                if (!got) break;
+            }
+            if (!bad && !data.empty()) {
+                body.swap(data);
+                ok = true;
+            }
+        }
+        WinHttpCloseHandle(req);
+        WinHttpCloseHandle(conn);
+        break;
+    }
+    WinHttpCloseHandle(session);
+    return ok;
+}
+
+// ---- Cache: %APPDATA%\Shell\icones-cache (index.json, thumbs, icons) ----
+
+std::wstring CacheRoot() {
+    WCHAR buf[MAX_PATH]{};
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, ARRAYSIZE(buf));
+    std::wstring out = n && n < ARRAYSIZE(buf) ? std::wstring(buf, n) : std::wstring();
+    out += L"\\Shell\\icones-cache";
+    return out;
+}
+
+std::wstring CustomIconDir() {
+    WCHAR buf[MAX_PATH]{};
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, ARRAYSIZE(buf));
+    std::wstring out = n && n < ARRAYSIZE(buf) ? std::wstring(buf, n) : std::wstring();
+    out += L"\\Shell\\icones-dock";
+    return out;
+}
+
+void EnsureDirPath(std::wstring const& dir) {
+    if (dir.empty()) return;
+    std::wstring cur;
+    cur.reserve(dir.size());
+    for (size_t i = 0; i < dir.size(); i++) {
+        wchar_t c = dir[i];
+        cur += c;
+        if (c == L'\\' || c == L'/') {
+            if (cur.size() == 3 && cur[1] == L':') continue;  // "C:\"
+            CreateDirectoryW(cur.c_str(), nullptr);
+        }
+    }
+    if (dir.back() != L'\\' && dir.back() != L'/') CreateDirectoryW(dir.c_str(), nullptr);
+}
+
+bool ReadFileBytes(std::wstring const& path, std::vector<BYTE>& out, size_t cap) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0 || (ULONGLONG)size.QuadPart > cap) {
+        CloseHandle(h);
+        return false;
+    }
+    out.resize((size_t)size.QuadPart);
+    size_t off = 0;
+    bool ok = true;
+    while (off < out.size()) {
+        DWORD got = 0;
+        DWORD want = (DWORD)std::min<size_t>(out.size() - off, 1u << 20);
+        if (!ReadFile(h, out.data() + off, want, &got, nullptr) || !got) {
+            ok = false;
+            break;
+        }
+        off += got;
+    }
+    CloseHandle(h);
+    if (!ok) out.clear();
+    return ok;
+}
+
+bool WriteFileAtomic(std::wstring const& path, BYTE const* data, size_t size) {
+    size_t slash = path.rfind(L'\\');
+    if (slash != std::wstring::npos) EnsureDirPath(path.substr(0, slash));
+    // A name of its own: the scan and the dock job can write the same file at
+    // once (a pack PNG, the listing), and two writers on one temp name would
+    // clobber each other's half-written file.
+    static std::atomic<DWORD> tmpCounter{0};
+    std::wstring tmp = path + L".tmp-" + std::to_wstring(GetCurrentThreadId()) + L"-" +
+                       std::to_wstring(tmpCounter.fetch_add(1));
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    size_t off = 0;
+    bool ok = true;
+    while (off < size) {
+        DWORD wrote = 0;
+        DWORD want = (DWORD)std::min<size_t>(size - off, 1u << 20);
+        if (!WriteFile(h, data + off, want, &wrote, nullptr) || !wrote) {
+            ok = false;
+            break;
+        }
+        off += wrote;
+    }
+    if (ok) FlushFileBuffers(h);
+    CloseHandle(h);
+    if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+    if (!ok) DeleteFileW(tmp.c_str());
+    return ok;
+}
+
+// WACOS's cache file name: the readable part plus a FNV-1a hash of the key.
+// The offset basis below is the original's (sic: ...603, not the canonical
+// ...6037) so the cache files match WACOS's byte for byte.
+std::wstring SafeCacheKey(std::wstring const& raw) {
+    std::wstring clean;
+    for (wchar_t c : raw) {
+        if (clean.size() >= 48) break;
+        bool keep = c < 128 && (iswalnum(c) || c == L'-' || c == L'_');
+        clean += keep ? c : L'_';
+    }
+    if (clean.empty()) clean = L"icon";
+    std::string bytes = Utf8Of(raw);
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char b : bytes) {
+        h ^= (uint64_t)b;
+        h *= 1099511628211ull;
+    }
+    wchar_t hex[20]{};
+    swprintf(hex, ARRAYSIZE(hex), L"%016llx", (unsigned long long)h);
+    return clean + L"-" + hex;
+}
+
+PCWSTR ImageExtFromMagic(BYTE const* b, size_t n) {
+    static const BYTE png[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    if (n >= 8 && memcmp(b, png, 8) == 0) return L"png";
+    if (n >= 4 && memcmp(b, "icns", 4) == 0) return L"icns";
+    if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0) return L"ico";
+    if (n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return L"jpg";
+    if (n >= 12 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WEBP", 4) == 0) return L"webp";
+    return nullptr;
+}
+
+bool FindCachedImage(PCWSTR sub, std::wstring const& key, std::wstring& path) {
+    std::wstring dir = CacheRoot() + L"\\" + sub;
+    std::wstring safe = SafeCacheKey(key);
+    for (PCWSTR ext : {L"png", L"icns", L"ico", L"jpg", L"webp"}) {
+        std::wstring p = dir + L"\\" + safe + L"." + ext;
+        if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            path = p;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The full-size icon for a catalog entry: from the cache, or downloaded into
+// it. `bytes` gets the file (an image, checked by its magic).
+bool FetchIconBytes(std::wstring const& key, std::wstring const& url, std::vector<BYTE>& bytes,
+                    PCWSTR* extOut = nullptr) {
+    std::wstring path;
+    if (FindCachedImage(L"icons", key, path) && ReadFileBytes(path, bytes, kMaxIconBytes)) {
+        PCWSTR ext = ImageExtFromMagic(bytes.data(), bytes.size());
+        if (ext) {
+            if (extOut) *extOut = ext;
+            return true;
+        }
+    }
+    bytes.clear();
+    if (!CatalogHttpGet(url, kMaxIconBytes, bytes)) return false;
+    PCWSTR ext = ImageExtFromMagic(bytes.data(), bytes.size());
+    if (!ext) {
+        bytes.clear();
+        return false;
+    }
+    std::wstring dir = CacheRoot() + L"\\icons";
+    std::wstring p = dir + L"\\" + SafeCacheKey(key) + L"." + ext;
+    WriteFileAtomic(p, bytes.data(), bytes.size());  // best effort
+    if (extOut) *extOut = ext;
+    return true;
+}
+
+// ---- Decoding: image bytes to premultiplied BGRA (WIC) ----
+
+bool DecodeImageBytes(BYTE* data, size_t size, int maxSide, std::vector<BYTE>& out, int& outW,
+                      int& outH) {
+    if (!data || !size) return false;
+    winrt::com_ptr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(factory.put())))) {
+        return false;
+    }
+    winrt::com_ptr<IWICStream> stream;
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    winrt::com_ptr<IWICBitmapFrameDecode> frame;
+    if (FAILED(factory->CreateStream(stream.put())) ||
+        FAILED(stream->InitializeFromMemory(data, (DWORD)size)) ||
+        FAILED(factory->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnDemand,
+                                                decoder.put())) ||
+        FAILED(decoder->GetFrame(0, frame.put()))) {
+        return false;
+    }
+    UINT fw = 0, fh = 0;
+    if (FAILED(frame->GetSize(&fw, &fh)) || !fw || !fh) return false;
+    winrt::com_ptr<IWICFormatConverter> conv;
+    if (FAILED(factory->CreateFormatConverter(conv.put())) ||
+        FAILED(conv->Initialize(frame.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+        return false;
+    }
+    IWICBitmapSource* src = conv.get();
+    UINT tw = fw, th = fh;
+    winrt::com_ptr<IWICBitmapScaler> scaler;
+    if (maxSide > 0 && (int)std::max(fw, fh) > maxSide) {
+        double k = (double)maxSide / (double)std::max(fw, fh);
+        UINT sw = std::max<UINT>(1, (UINT)std::lround(fw * k));
+        UINT sh = std::max<UINT>(1, (UINT)std::lround(fh * k));
+        if (SUCCEEDED(factory->CreateBitmapScaler(scaler.put())) &&
+            SUCCEEDED(scaler->Initialize(conv.get(), sw, sh, WICBitmapInterpolationModeFant))) {
+            src = scaler.get();
+            tw = sw;
+            th = sh;
+        }
+    }
+    out.resize((size_t)tw * th * 4);
+    if (FAILED(src->CopyPixels(nullptr, tw * 4, (UINT)out.size(), out.data()))) {
+        out.clear();
+        return false;
+    }
+    outW = (int)tw;
+    outH = (int)th;
+    return true;
+}
+
+// ---- JSON (the catalog index), dependency free ----
+
+struct JsonValue {
+    enum Kind { Null, Bool, Num, Str, Arr, Obj } kind = Null;
+    std::wstring str;
+    std::vector<JsonValue> arr;
+    std::vector<std::pair<std::wstring, JsonValue>> obj;
+
+    JsonValue const* Find(wchar_t const* key) const {
+        if (kind != Obj) return nullptr;
+        for (auto const& kv : obj) {
+            if (kv.first == key) return &kv.second;
+        }
+        return nullptr;
+    }
+    std::wstring const* GetStr(wchar_t const* key) const {
+        JsonValue const* v = Find(key);
+        return v && v->kind == Str ? &v->str : nullptr;
+    }
+};
+
+struct JsonReader {
+    wchar_t const* p = nullptr;
+    wchar_t const* end = nullptr;
+    int depth = 0;
+
+    void Ws() {
+        while (p < end && (*p == L' ' || *p == L'\t' || *p == L'\n' || *p == L'\r')) ++p;
+    }
+    bool Lit(wchar_t const* s, size_t n) {
+        if ((size_t)(end - p) < n) return false;
+        for (size_t i = 0; i < n; i++) {
+            if (p[i] != s[i]) return false;
+        }
+        p += n;
+        return true;
+    }
+    bool Hex4(UINT& out) {
+        if (end - p < 4) return false;
+        UINT v = 0;
+        for (int i = 0; i < 4; i++) {
+            wchar_t c = *p++;
+            v <<= 4;
+            if (c >= L'0' && c <= L'9') v |= (UINT)(c - L'0');
+            else if (c >= L'a' && c <= L'f') v |= (UINT)(c - L'a' + 10);
+            else if (c >= L'A' && c <= L'F') v |= (UINT)(c - L'A' + 10);
+            else return false;
+        }
+        out = v;
+        return true;
+    }
+    bool String(std::wstring& out) {
+        if (p >= end || *p != L'"') return false;
+        ++p;
+        out.clear();
+        while (p < end) {
+            wchar_t c = *p++;
+            if (c == L'"') return true;
+            if (c != L'\\') {
+                out += c;
+                continue;
+            }
+            if (p >= end) return false;
+            wchar_t e = *p++;
+            switch (e) {
+                case L'"': out += L'"'; break;
+                case L'\\': out += L'\\'; break;
+                case L'/': out += L'/'; break;
+                case L'b': out += L'\b'; break;
+                case L'f': out += L'\f'; break;
+                case L'n': out += L'\n'; break;
+                case L'r': out += L'\r'; break;
+                case L't': out += L'\t'; break;
+                case L'u': {
+                    UINT u = 0;
+                    if (!Hex4(u)) return false;
+                    if (u >= 0xD800 && u <= 0xDBFF && end - p >= 6 && p[0] == L'\\' &&
+                        p[1] == L'u') {
+                        wchar_t const* save = p;
+                        p += 2;
+                        UINT lo = 0;
+                        if (Hex4(lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+                            out += (wchar_t)u;
+                            out += (wchar_t)lo;
+                        } else {
+                            p = save;
+                            out += (wchar_t)u;
+                        }
+                    } else {
+                        out += (wchar_t)u;
+                    }
+                    break;
+                }
+                default: return false;
+            }
+        }
+        return false;
+    }
+    bool Value(JsonValue& v) {
+        Ws();
+        if (p >= end || ++depth > 96) return false;
+        bool ok = false;
+        wchar_t c = *p;
+        if (c == L'{') {
+            ++p;
+            v.kind = JsonValue::Obj;
+            Ws();
+            if (p < end && *p == L'}') {
+                ++p;
+                ok = true;
+            } else {
+                ok = true;
+                for (;;) {
+                    Ws();
+                    std::wstring key;
+                    if (!String(key)) {
+                        ok = false;
+                        break;
+                    }
+                    Ws();
+                    if (p >= end || *p != L':') {
+                        ok = false;
+                        break;
+                    }
+                    ++p;
+                    JsonValue child;
+                    if (!Value(child)) {
+                        ok = false;
+                        break;
+                    }
+                    v.obj.emplace_back(std::move(key), std::move(child));
+                    Ws();
+                    if (p < end && *p == L',') {
+                        ++p;
+                        continue;
+                    }
+                    if (p < end && *p == L'}') {
+                        ++p;
+                        break;
+                    }
+                    ok = false;
+                    break;
+                }
+            }
+        } else if (c == L'[') {
+            ++p;
+            v.kind = JsonValue::Arr;
+            Ws();
+            if (p < end && *p == L']') {
+                ++p;
+                ok = true;
+            } else {
+                ok = true;
+                for (;;) {
+                    JsonValue child;
+                    if (!Value(child)) {
+                        ok = false;
+                        break;
+                    }
+                    v.arr.push_back(std::move(child));
+                    Ws();
+                    if (p < end && *p == L',') {
+                        ++p;
+                        continue;
+                    }
+                    if (p < end && *p == L']') {
+                        ++p;
+                        break;
+                    }
+                    ok = false;
+                    break;
+                }
+            }
+        } else if (c == L'"') {
+            v.kind = JsonValue::Str;
+            ok = String(v.str);
+        } else if (c == L't') {
+            v.kind = JsonValue::Bool;
+            ok = Lit(L"true", 4);
+        } else if (c == L'f') {
+            v.kind = JsonValue::Bool;
+            ok = Lit(L"false", 5);
+        } else if (c == L'n') {
+            v.kind = JsonValue::Null;
+            ok = Lit(L"null", 4);
+        } else if (c == L'-' || (c >= L'0' && c <= L'9')) {
+            v.kind = JsonValue::Num;
+            wchar_t const* q = p;
+            if (*q == L'-') ++q;
+            while (q < end && ((*q >= L'0' && *q <= L'9') || *q == L'.' || *q == L'e' || *q == L'E' ||
+                               *q == L'+' || *q == L'-')) {
+                ++q;
+            }
+            ok = q > p;
+            v.str.assign(p, q);
+            p = q;
+        } else {
+            ok = false;
+        }
+        --depth;
+        return ok;
+    }
+};
+
+// ---- The catalog ----
+
+struct IconEntry {
+    std::wstring id, name, lowerName, source, license, tags, lowerTags, thumbUrl, iconUrl;
+};
+struct IconCatalog {
+    std::wstring baseUrl, generated;
+    std::vector<IconEntry> icons;
+};
+
+std::wstring ResolveCatalogUrl(std::wstring const& base, std::wstring const& raw) {
+    std::wstring t = TrimWs(raw);
+    if (t.empty()) return t;
+    if (t.rfind(L"https://", 0) == 0) return t;
+    std::wstring b = base;
+    while (!b.empty() && b.back() == L'/') b.pop_back();
+    if (b.empty()) return t;
+    while (!t.empty() && t.front() == L'/') t.erase(t.begin());
+    return b + L"/" + t;
+}
+
+std::wstring FallbackCatalogBase(std::wstring const& indexUrl) {
+    size_t s = indexUrl.rfind(L'/');
+    return s == std::wstring::npos ? indexUrl : indexUrl.substr(0, s);
+}
+
+bool ParseCatalogJson(std::wstring const& text, std::wstring const& fallbackBase, IconCatalog& cat) {
+    JsonReader r{text.data(), text.data() + text.size(), 0};
+    JsonValue root;
+    if (!r.Value(root) || root.kind != JsonValue::Obj) return false;
+    cat = IconCatalog{};
+    std::wstring base;
+    if (auto b = root.GetStr(L"base_url")) base = TrimWs(*b);
+    while (!base.empty() && base.back() == L'/') base.pop_back();
+    cat.baseUrl = base.empty() ? fallbackBase : base;
+    if (auto g = root.GetStr(L"generated")) cat.generated = *g;
+    JsonValue const* icons = root.Find(L"icons");
+    if (!icons || icons->kind != JsonValue::Arr) return false;
+    for (auto const& o : icons->arr) {
+        if (o.kind != JsonValue::Obj) continue;
+        auto nameIt = o.GetStr(L"name");
+        auto urlIt = o.GetStr(L"url");
+        if (!nameIt || !urlIt) continue;
+        std::wstring name = TrimWs(*nameIt);
+        std::wstring rawUrl = TrimWs(*urlIt);
+        if (name.empty() || rawUrl.empty()) continue;
+        IconEntry e;
+        e.name = name;
+        e.lowerName = Lower(name);
+        if (auto id = o.GetStr(L"id")) e.id = *id;
+        if (e.id.empty()) e.id = e.lowerName;
+        if (auto src = o.GetStr(L"source")) e.source = *src;
+        if (e.source.empty()) e.source = L"Catalog";
+        if (auto lic = o.GetStr(L"license")) e.license = *lic;
+        if (auto t = o.GetStr(L"tags")) {
+            e.tags = *t;
+        } else if (JsonValue const* ta = o.Find(L"tags")) {
+            if (ta->kind == JsonValue::Arr) {
+                for (auto const& w : ta->arr) {
+                    if (w.kind != JsonValue::Str) continue;
+                    if (!e.tags.empty()) e.tags += L' ';
+                    e.tags += w.str;
+                }
+            }
+        }
+        e.tags = Lower(TrimWs(e.tags));
+        e.lowerTags = e.tags;
+        std::wstring rawThumb;
+        if (auto t = o.GetStr(L"thumb")) rawThumb = TrimWs(*t);
+        e.iconUrl = ResolveCatalogUrl(cat.baseUrl, rawUrl);
+        e.thumbUrl = rawThumb.empty() ? e.iconUrl : ResolveCatalogUrl(cat.baseUrl, rawThumb);
+        cat.icons.push_back(std::move(e));
+    }
+    return true;
+}
+
+// Fresh cache, else the network (which refreshes the cache), else any cached
+// copy even if it is stale. Blocking; run it on a worker thread.
+bool LoadCatalog(IconCatalog& out) {
+    std::wstring dir = CacheRoot();
+    std::wstring idxPath = dir + L"\\index.json";
+    std::wstring fallback = FallbackCatalogBase(kCatalogIndexUrl);
+    auto parse = [&](std::vector<BYTE> const& bytes, IconCatalog& cat) -> bool {
+        if (bytes.empty()) return false;
+        std::wstring text = Utf8ToWide(bytes.data(), bytes.size());
+        return ParseCatalogJson(text, fallback, cat) && !cat.icons.empty();
+    };
+    bool fresh = false;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(idxPath.c_str(), GetFileExInfoStandard, &fad)) {
+        ULARGE_INTEGER mt;
+        mt.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+        mt.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+        FILETIME nowFt;
+        GetSystemTimeAsFileTime(&nowFt);
+        ULARGE_INTEGER nowU;
+        nowU.LowPart = nowFt.dwLowDateTime;
+        nowU.HighPart = nowFt.dwHighDateTime;
+        if (nowU.QuadPart > mt.QuadPart) {
+            ULONGLONG ageMs = (nowU.QuadPart - mt.QuadPart) / 10000ull;
+            fresh = ageMs < kCatalogTtlMs;
+        }
+    }
+    if (fresh) {
+        std::vector<BYTE> bytes;
+        if (ReadFileBytes(idxPath, bytes, kMaxIndexBytes) && parse(bytes, out)) return true;
+    }
+    std::vector<BYTE> bytes;
+    if (CatalogHttpGet(kCatalogIndexUrl, kMaxIndexBytes, bytes)) {
+        IconCatalog cat;
+        if (parse(bytes, cat)) {
+            WriteFileAtomic(idxPath, bytes.data(), bytes.size());
+            out = std::move(cat);
+            return true;
+        }
+    }
+    std::vector<BYTE> stale;
+    if (ReadFileBytes(idxPath, stale, kMaxIndexBytes) && parse(stale, out)) return true;
+    return false;
+}
+
+int SourceRank(std::wstring const& s) {
+    if (s == L"Custom") return 0;
+    if (s == L"Tahoe Glass") return 1;
+    if (s == L"MacTahoe") return 2;
+    if (s == L"WhiteSur") return 3;
+    return 4;
+}
+
+bool HasWordStartingWith(std::wstring const& s, std::wstring const& q) {
+    size_t i = 0, n = s.size();
+    while (i < n) {
+        while (i < n && iswspace(s[i])) i++;
+        if (i >= n) break;
+        if (s.compare(i, q.size(), q) == 0) return true;
+        while (i < n && !iswspace(s[i])) i++;
+    }
+    return false;
+}
+
+bool HasExactWord(std::wstring const& s, std::wstring const& q) {
+    size_t i = 0, n = s.size();
+    while (i < n) {
+        while (i < n && iswspace(s[i])) i++;
+        if (i >= n) break;
+        size_t j = i;
+        while (j < n && !iswspace(s[j])) j++;
+        if (j - i == q.size() && s.compare(i, q.size(), q) == 0) return true;
+        i = j;
+    }
+    return false;
+}
+
+// WACOS's ranking, 0 best .. 6: exact name, name prefix, name word prefix,
+// name contains, exact tag, tag contains, all tokens somewhere.
+int IconMatchScore(IconEntry const& e, std::wstring const& q,
+                   std::vector<std::wstring> const& tokens) {
+    if (e.lowerName == q) return 0;
+    if (e.lowerName.compare(0, q.size(), q) == 0) return 1;
+    if (HasWordStartingWith(e.lowerName, q)) return 2;
+    if (e.lowerName.find(q) != std::wstring::npos) return 3;
+    if (HasExactWord(e.lowerTags, q)) return 4;
+    if (e.lowerTags.find(q) != std::wstring::npos) return 5;
+    if (tokens.size() > 1) {
+        bool all = true;
+        for (auto const& t : tokens) {
+            if (e.lowerName.find(t) == std::wstring::npos &&
+                e.lowerTags.find(t) == std::wstring::npos) {
+                all = false;
+                break;
+            }
+        }
+        if (all) return 6;
+    }
+    return -1;
+}
+
+std::vector<int> SearchCatalog(IconCatalog const& cat, std::wstring const& query) {
+    std::wstring q = Lower(TrimWs(query));
+    std::vector<int> out;
+    out.reserve(cat.icons.size());
+    if (q.empty()) {
+        for (size_t i = 0; i < cat.icons.size(); i++) out.push_back((int)i);
+        std::stable_sort(out.begin(), out.end(), [&](int a, int b) {
+            int ra = SourceRank(cat.icons[a].source), rb = SourceRank(cat.icons[b].source);
+            if (ra != rb) return ra < rb;
+            int c = cat.icons[a].lowerName.compare(cat.icons[b].lowerName);
+            if (c != 0) return c < 0;
+            return a < b;
+        });
+        return out;
+    }
+    std::vector<std::wstring> tokens;
+    {
+        size_t i = 0, n = q.size();
+        while (i < n) {
+            while (i < n && iswspace(q[i])) i++;
+            size_t j = i;
+            while (j < n && !iswspace(q[j])) j++;
+            if (j > i) tokens.push_back(q.substr(i, j - i));
+            i = j;
+        }
+    }
+    struct Scored {
+        int score, rank, idx;
+    };
+    std::vector<Scored> scored;
+    for (size_t i = 0; i < cat.icons.size(); i++) {
+        int sc = IconMatchScore(cat.icons[i], q, tokens);
+        if (sc >= 0) scored.push_back({sc, SourceRank(cat.icons[i].source), (int)i});
+    }
+    std::sort(scored.begin(), scored.end(), [&](Scored const& a, Scored const& b) {
+        if (a.score != b.score) return a.score < b.score;
+        if (a.rank != b.rank) return a.rank < b.rank;
+        int c = cat.icons[a.idx].lowerName.compare(cat.icons[b.idx].lowerName);
+        if (c != 0) return c < 0;
+        return a.idx < b.idx;
+    });
+    out.reserve(scored.size());
+    for (auto const& s : scored) out.push_back(s.idx);
+    return out;
+}
+
+// ---- Custom app icons: the chosen file, and which file belongs to which app ----
+// Saved per user as `lp_icons`: one line per app,  app id <tab> icon file.
+
+std::unordered_map<std::wstring, std::wstring> LoadIconMap() {
+    std::unordered_map<std::wstring, std::wstring> map;
+    for (auto const& line : LoadList(L"lp_icons")) {
+        size_t tab = line.find(L'\t');
+        if (tab == std::wstring::npos || tab == 0 || tab + 1 >= line.size()) continue;
+        map[line.substr(0, tab)] = line.substr(tab + 1);
+    }
+    return map;
+}
+
+void SaveIconMap(std::unordered_map<std::wstring, std::wstring> const& map) {
+    std::vector<std::wstring> lines;
+    lines.reserve(map.size());
+    for (auto const& kv : map) lines.push_back(kv.first + L'\t' + kv.second);
+    SaveList(L"lp_icons", lines);
+}
+
+bool HasCustomIcon(std::wstring const& appId) {
+    auto map = LoadIconMap();
+    return map.find(appId) != map.end();
+}
+
+bool PersistCustomIcon(std::wstring const& appId, std::vector<BYTE> const& bytes, PCWSTR ext,
+                       std::wstring& savedPath) {
+    if (appId.empty() || bytes.empty() || !ext) return false;
+    std::wstring dir = CustomIconDir();
+    std::wstring stem = SafeCacheKey(appId);
+    for (PCWSTR e : {L"png", L"icns", L"ico", L"jpg", L"webp"}) {
+        if (_wcsicmp(e, ext) != 0) DeleteFileW((dir + L"\\" + stem + L"." + e).c_str());
+    }
+    savedPath = dir + L"\\" + stem + L"." + ext;
+    if (!WriteFileAtomic(savedPath, bytes.data(), bytes.size())) return false;
+    auto map = LoadIconMap();
+    map[appId] = savedPath;
+    SaveIconMap(map);
+    return true;
+}
+
+bool ClearCustomIcon(std::wstring const& appId) {
+    auto map = LoadIconMap();
+    auto it = map.find(appId);
+    if (it == map.end()) return false;
+    DeleteFileW(it->second.c_str());
+    map.erase(it);
+    SaveIconMap(map);
+    return true;
+}
+
+// ---- WACOS icon pack: the automatic macOS icons ----
+// WACOS (rust-teste/shell/src/apps.rs, pack_icon_for) looks each app up in
+// its icones/ folders by the app's name, its .exe and a table of aliases, and
+// keeps the app's own icon only when none matches. The same pack is in the
+// WACOS repository (renzyxreal/WacOS: icones/extra, icones/tahoe,
+// icones/sequoia). It is listed with the GitHub contents API and cached under
+// %APPDATA%\Shell\icones-pack; the PNGs are downloaded when first needed.
+// Like WACOS with its liquid-glass theme, extra comes first, then tahoe,
+// then sequoia, and the first folder with an icon wins.
+
+constexpr PCWSTR kPackContentsBase =
+    L"https://api.github.com/repos/renzyxreal/WacOS/contents/icones/";
+constexpr PCWSTR kPackRef = L"main";
+constexpr PCWSTR kPackSubs[] = {L"extra", L"tahoe", L"sequoia"};
+constexpr size_t kMaxPackListingBytes = 4u << 20;
+constexpr ULONGLONG kPackRetryMs = 10ull * 60 * 1000;
+
+struct PackIcon {
+    std::wstring key;   // normalized pack name: "Microsoft Edge.png" -> "microsoftedge"
+    std::wstring name;  // the file inside the pack folder
+    std::wstring sub;   // extra, tahoe or sequoia
+    std::wstring url;   // its download_url
+};
+
+struct IconPack {
+    bool loaded = false;
+    ULONGLONG nextCheck = 0;
+    std::unordered_map<std::wstring, PackIcon> byKey;
+};
+
+[[clang::no_destroy]] std::mutex g_packLock;
+[[clang::no_destroy]] IconPack g_pack;
+
+std::wstring PackRootDir() {
+    WCHAR buf[MAX_PATH]{};
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, ARRAYSIZE(buf));
+    std::wstring out = n && n < ARRAYSIZE(buf) ? std::wstring(buf, n) : std::wstring();
+    out += L"\\Shell\\icones-pack";
+    return out;
+}
+
+// WACOS's norm(): only letters and digits, lowercased.
+std::wstring PackNorm(std::wstring const& s) {
+    std::wstring out;
+    out.reserve(s.size());
+    for (wchar_t c : s) {
+        if (!IsCharAlphaNumericW(c)) continue;
+        wchar_t low = c;
+        CharLowerBuffW(&low, 1);
+        out += low;
+    }
+    return out;
+}
+
+struct PackAlias {
+    PCWSTR from, to;
+};
+
+// WACOS's ALIAS table (normalized), then the Windows ids for the same apps:
+// the AUMID words and program names that differ from the pack's.
+constexpr PackAlias kPackAliases[] = {
+    {L"msedge", L"edge"},
+    {L"code", L"vscode"},
+    {L"winword", L"word"},
+    {L"powerpnt", L"powerpoint"},
+    {L"chrome", L"googlechrome"},
+    {L"notepad", L"textedit"},
+    {L"mspaint", L"paint"},
+    {L"calculatorapp", L"calculator"},
+    {L"calculadora", L"calculator"},
+    {L"windowsterminal", L"terminal"},
+    {L"wt", L"terminal"},
+    {L"taskmgr", L"activitymonitor"},
+    {L"monitoratividade", L"activitymonitor"},
+    {L"monitordeatividade", L"activitymonitor"},
+    {L"notas", L"notes"},
+    {L"sequoiacalculator", L"calculator"},
+    {L"sequoiaterminal", L"terminal"},
+    {L"sequoiaactivitymonitor", L"activitymonitor"},
+    {L"sequoianotes", L"notes"},
+    {L"sequoiasettings", L"settings"},
+    {L"systemsettings", L"settings"},
+    {L"ajustes", L"settings"},
+    {L"ajustesdosistema", L"settings"},
+    {L"mbam", L"malwarebytes"},
+    {L"steamwebhelper", L"steam"},
+    {L"msteams", L"teams"},
+    {L"olk", L"outlook"},
+    {L"quicktime", L"quicktimeplayer"},
+    // Windows' own names for the same apps.
+    {L"windowscalculator", L"calculator"},
+    {L"windowsnotepad", L"textedit"},
+    {L"windowsalarms", L"clock"},
+    {L"windowscamera", L"camera"},
+    {L"windowsstore", L"appstore"},
+    {L"microsoftstore", L"appstore"},
+    {L"immersivecontrolpanel", L"settings"},
+    {L"screensketch", L"screenshot"},
+    {L"snipandsketch", L"screenshot"},
+    {L"fileexplorer", L"finder"},
+    {L"explorer", L"finder"},
+    {L"taskmanager", L"activitymonitor"},
+    {L"zunemusic", L"music"},
+    {L"windowssoundrecorder", L"voicememos"},
+    {L"microsoftstickynotes", L"stickynotes"},
+    {L"windowspowershell", L"powershell"},
+    {L"7zfm", L"7zip"},
+    {L"cmd", L"terminal"},
+};
+
+std::wstring PackAliasOf(std::wstring const& key) {
+    for (auto const& a : kPackAliases) {
+        if (key == a.from) return a.to;
+    }
+    return std::wstring();
+}
+
+// Web apps run inside the browser's own .exe (Chrome, Edge...), and some app
+// ids carry the browser's name: the browser's icon must not be lent to them
+// (WACOS issue #84).
+bool PackBrowserFileStem(std::wstring const& stem) {
+    static PCWSTR const browsers[] = {L"chrome",  L"chromeproxy", L"msedge", L"msedgeproxy",
+                                      L"brave",   L"braveproxy",  L"vivaldi", L"vivaldiproxy",
+                                      L"opera"};
+    for (PCWSTR b : browsers) {
+        if (stem == b) return true;
+    }
+    return false;
+}
+
+bool PackVendorWord(std::wstring const& key) {
+    static PCWSTR const words[] = {L"microsoft", L"windows",   L"office", L"app",
+                                   L"apps",      L"auto",      L"generated", L"exe",
+                                   L"client",    L"win32"};
+    for (PCWSTR w : words) {
+        if (key == w) return true;
+    }
+    return false;
+}
+
+// Words that name places in the pack (Desktop, Documents, Music...), not
+// apps. An app id broken into words must not match those by itself:
+// "ai.opencode.desktop.local" is not the Desktop folder.
+bool PackPlaceWord(std::wstring const& key) {
+    static PCWSTR const words[] = {
+        L"desktop",     L"documents", L"downloads",  L"music",   L"pictures", L"photos",
+        L"movies",      L"videos",    L"video",      L"home",    L"mail",     L"maps",
+        L"news",        L"notes",     L"books",      L"calendar", L"contacts", L"clock",
+        L"weather",     L"stocks",    L"podcasts",   L"messages", L"facetime", L"siri",
+        L"preview",     L"reminders", L"apple",      L"library", L"system",  L"users",
+        L"user",        L"shared",    L"public",     L"templates", L"favorites", L"recent",
+        L"bin",         L"trash",     L"folder",     L"folders", L"folder3d", L"blank",
+        L"custom",      L"audio",     L"program",    L"programs", L"applications",
+        L"utilities",   L"cache",     L"data",       L"local",   L"roaming",  L"temp",
+        L"tmp",         L"common",    L"default"};
+    for (PCWSTR w : words) {
+        if (key == w) return true;
+    }
+    return false;
+}
+
+void PackAddKey(std::vector<std::wstring>& keys, std::wstring const& raw,
+                bool allowBrowser = true) {
+    std::wstring k = PackNorm(raw);
+    if (k.empty()) return;
+    if (!allowBrowser && PackBrowserFileStem(k)) return;
+    keys.push_back(k);
+    std::wstring alias = PackAliasOf(k);
+    if (!alias.empty()) keys.push_back(std::move(alias));
+}
+
+// The words of a dotted id ("Microsoft.Office.WINWORD.EXE.15"), each looked
+// up like WACOS looks up the .exe's base name.
+void PackAddTokens(std::vector<std::wstring>& keys, std::wstring const& raw,
+                   bool allowBrowser) {
+    PackAddKey(keys, raw, allowBrowser);
+    std::wstring whole = PackNorm(raw);
+    size_t start = 0;
+    while (start < raw.size()) {
+        size_t dot = raw.find(L'.', start);
+        std::wstring tok =
+            raw.substr(start, dot == std::wstring::npos ? std::wstring::npos : dot - start);
+        std::wstring k = PackNorm(tok);
+        if (!k.empty() && k != whole && !PackVendorWord(k) && !PackPlaceWord(k)) {
+            PackAddKey(keys, tok, allowBrowser);
+        }
+        if (dot == std::wstring::npos) break;
+        start = dot + 1;
+    }
+}
+
+// The pack keys an app answers to, most specific first: WACOS's order is the
+// app's name, then the .exe's base name, then its name without "WacOS".
+std::vector<std::wstring> PackCandidates(std::wstring const& name,
+                                         std::wstring const& hint) {
+    std::vector<std::wstring> keys;
+    PackAddKey(keys, name);
+
+    std::wstring h = TrimWs(hint);
+    constexpr PCWSTR kAppsFolder = L"shell:AppsFolder\\";
+    if (h.rfind(kAppsFolder, 0) == 0) h = h.substr(wcslen(kAppsFolder));
+    if (h.empty()) return keys;
+
+    std::wstring lname = Lower(name);
+    bool nameIsBrowser = false;
+    for (PCWSTR b : {L"chrome", L"edge", L"brave", L"vivaldi", L"opera"}) {
+        if (lname.find(b) != std::wstring::npos) nameIsBrowser = true;
+    }
+
+    if (h.find(L'\\') != std::wstring::npos || h.find(L'/') != std::wstring::npos) {
+        std::wstring base = h;
+        size_t cut = base.find_last_of(L"\\/");
+        if (cut != std::wstring::npos) base = base.substr(cut + 1);
+        std::wstring lowerBase = LowerAscii(base);
+        for (PCWSTR ext : {L".exe", L".lnk", L".com", L".bat", L".cmd", L".msc", L".url"}) {
+            size_t n = wcslen(ext);
+            if (lowerBase.size() > n && lowerBase.compare(lowerBase.size() - n, n, ext) == 0) {
+                base.resize(base.size() - n);
+                break;
+            }
+        }
+        std::wstring stem = PackNorm(base);
+        if (stem.empty()) return keys;
+        if (PackBrowserFileStem(stem) && !nameIsBrowser) return keys;
+        PackAddKey(keys, base);
+        if (stem.size() > 5 && stem.compare(0, 5, L"wacos") == 0) {
+            PackAddKey(keys, stem.substr(5));  // WacOSNotes -> notes
+        }
+        return keys;
+    }
+
+    // An app id (AUMID), e.g. "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App":
+    // the whole id, the package name without its publisher hash, and the
+    // words they are made of.
+    std::wstring pkg = h;
+    size_t bang = pkg.find(L'!');
+    if (bang != std::wstring::npos) pkg.resize(bang);
+    size_t us = pkg.rfind(L'_');
+    if (us != std::wstring::npos && pkg.size() - us >= 9 &&
+        pkg.find(L'.', us) == std::wstring::npos) {
+        pkg.resize(us);
+    }
+    PackAddTokens(keys, pkg, nameIsBrowser);
+    if (bang != std::wstring::npos && bang + 1 < h.size()) {
+        std::wstring appPart = h.substr(bang + 1);
+        if (PackNorm(appPart) != PackNorm(pkg)) PackAddTokens(keys, appPart, nameIsBrowser);
+    }
+    return keys;
+}
+
+bool ParsePackListing(std::wstring const& text, std::wstring const& sub,
+                      std::vector<PackIcon>& out) {
+    JsonReader r{text.data(), text.data() + text.size(), 0};
+    JsonValue root;
+    if (!r.Value(root) || root.kind != JsonValue::Arr) return false;
+    for (auto const& o : root.arr) {
+        if (o.kind != JsonValue::Obj) continue;
+        auto type = o.GetStr(L"type");
+        if (type && *type != L"file") continue;
+        auto nameIt = o.GetStr(L"name");
+        auto urlIt = o.GetStr(L"download_url");
+        if (!nameIt || !urlIt) continue;
+        std::wstring name = TrimWs(*nameIt);
+        std::wstring url = TrimWs(*urlIt);
+        if (name.size() < 6 || name.size() > 100) continue;
+        if (name.find(L'/') != std::wstring::npos || name.find(L'\\') != std::wstring::npos) {
+            continue;
+        }
+        if (LowerAscii(name).compare(name.size() - 4, 4, L".png") != 0) continue;
+        CatalogUrl parsed;
+        if (!ParseCatalogUrl(url, parsed)) continue;
+        PackIcon e;
+        e.name = name;
+        e.sub = sub;
+        e.url = url;
+        e.key = PackNorm(name.substr(0, name.size() - 4));
+        if (e.key.empty()) continue;
+        out.push_back(std::move(e));
+    }
+    return true;
+}
+
+// One pack folder: its cached listing, refreshed when older than a day.
+// `freshOut` is false when only a stale listing could be used.
+bool LoadPackSub(std::wstring const& sub, std::vector<PackIcon>& out, bool& freshOut) {
+    freshOut = false;
+    std::wstring dir = PackRootDir();
+    EnsureDirPath(dir);
+    std::wstring cachePath = dir + L"\\listing-" + sub + L".json";
+    auto parse = [&](std::vector<BYTE> const& bytes, std::vector<PackIcon>& into) -> bool {
+        if (bytes.empty()) return false;
+        std::wstring text = Utf8ToWide(bytes.data(), bytes.size());
+        return ParsePackListing(text, sub, into) && !into.empty();
+    };
+    bool fresh = false;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(cachePath.c_str(), GetFileExInfoStandard, &fad)) {
+        ULARGE_INTEGER mt;
+        mt.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+        mt.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+        FILETIME nowFt;
+        GetSystemTimeAsFileTime(&nowFt);
+        ULARGE_INTEGER nowU;
+        nowU.LowPart = nowFt.dwLowDateTime;
+        nowU.HighPart = nowFt.dwHighDateTime;
+        if (nowU.QuadPart > mt.QuadPart) {
+            fresh = (nowU.QuadPart - mt.QuadPart) / 10000ull < kCatalogTtlMs;
+        }
+    }
+    if (fresh) {
+        std::vector<BYTE> bytes;
+        if (ReadFileBytes(cachePath, bytes, kMaxPackListingBytes) && parse(bytes, out)) {
+            freshOut = true;
+            return true;
+        }
+    }
+    std::vector<BYTE> bytes;
+    std::wstring url = std::wstring(kPackContentsBase) + sub + L"?ref=" + kPackRef;
+    if (CatalogHttpGet(url, kMaxPackListingBytes, bytes)) {
+        std::vector<PackIcon> parsed;
+        if (parse(bytes, parsed)) {
+            WriteFileAtomic(cachePath, bytes.data(), bytes.size());  // best effort
+            out = std::move(parsed);
+            freshOut = true;
+            return true;
+        }
+    }
+    std::vector<BYTE> stale;
+    if (ReadFileBytes(cachePath, stale, kMaxPackListingBytes) && parse(stale, out)) return true;
+    return false;
+}
+
+// Reads (or refreshes) the pack's listing. Blocking when a folder has to be
+// fetched: run it on a worker thread. True when there is a pack to look in.
+bool EnsureIconPack() {
+    ULONGLONG now = GetTickCount64();
+    {
+        std::lock_guard lock(g_packLock);
+        if (g_pack.loaded && now < g_pack.nextCheck) return !g_pack.byKey.empty();
+    }
+    IconPack pack;
+    bool allFresh = true;
+    for (PCWSTR sub : kPackSubs) {
+        std::vector<PackIcon> list;
+        bool fresh = false;
+        if (!LoadPackSub(sub, list, fresh)) {
+            allFresh = false;
+            continue;
+        }
+        if (!fresh) allFresh = false;
+        std::sort(list.begin(), list.end(), [](PackIcon const& a, PackIcon const& b) {
+            return CompareNames(a.name, b.name) < 0;
+        });
+        for (auto& e : list) pack.byKey.emplace(e.key, std::move(e));  // the first folder wins
+    }
+    std::lock_guard lock(g_packLock);
+    if (!pack.byKey.empty()) g_pack.byKey = std::move(pack.byKey);
+    g_pack.loaded = true;
+    g_pack.nextCheck = now + (allFresh && !g_pack.byKey.empty() ? kCatalogTtlMs : kPackRetryMs);
+    return !g_pack.byKey.empty();
+}
+
+bool PackLookupLocked(std::wstring const& name, std::wstring const& hint, PackIcon& out) {
+    for (auto const& k : PackCandidates(name, hint)) {
+        auto it = g_pack.byKey.find(k);
+        if (it != g_pack.byKey.end()) {
+            out = it->second;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Looks the app up in the pack; may refresh the listing first.
+bool PackLookup(std::wstring const& name, std::wstring const& hint, PackIcon& out) {
+    EnsureIconPack();
+    std::lock_guard lock(g_packLock);
+    return PackLookupLocked(name, hint, out);
+}
+
+// Same, but never touches the network: for the menus and the dock.
+bool PackLookupLoaded(std::wstring const& name, std::wstring const& hint, PackIcon& out) {
+    std::lock_guard lock(g_packLock);
+    if (g_pack.byKey.empty()) return false;
+    return PackLookupLocked(name, hint, out);
+}
+
+std::wstring PackIconLocalPath(PackIcon const& e) {
+    return PackRootDir() + L"\\files\\" + e.sub + L"\\" + e.name;
+}
+
+// The icon's PNG, downloaded once and kept on disk.
+bool FetchPackIconFile(PackIcon const& e, std::wstring& path) {
+    path = PackIconLocalPath(e);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
+        fad.nFileSizeLow > 0) {
+        return true;
+    }
+    std::vector<BYTE> bytes;
+    if (!CatalogHttpGet(e.url, kMaxIconBytes, bytes)) return false;
+    if (!ImageExtFromMagic(bytes.data(), bytes.size())) return false;
+    return WriteFileAtomic(path, bytes.data(), bytes.size());
+}
+
+bool LoadPackIconPixels(PackIcon const& e, std::vector<BYTE>& px, int& w, int& h,
+                        bool allowDownload = true) {
+    std::wstring path = PackIconLocalPath(e);
+    if (allowDownload && !FetchPackIconFile(e, path)) return false;
+    std::vector<BYTE> bytes;
+    if (!ReadFileBytes(path, bytes, kMaxIconBytes)) return false;
+    return DecodeImageBytes(bytes.data(), bytes.size(), 512, px, w, h);
+}
+
+// Apps the user set to keep their Windows icon (`lp_icons_off`: one id per
+// line), the counterpart of WACOS's "Use App Icon".
+std::vector<std::wstring> LoadPackOffList() {
+    return LoadList(L"lp_icons_off");
+}
+
+bool InIdList(std::vector<std::wstring> const& list, std::wstring const& id) {
+    for (auto const& s : list) {
+        if (s == id) return true;
+    }
+    return false;
+}
+
+bool IsPackOff(std::wstring const& id) {
+    return InIdList(LoadPackOffList(), id);
+}
+
+void SetPackOff(std::wstring const& id, bool off) {
+    if (id.empty()) return;
+    auto list = LoadPackOffList();
+    auto it = std::find(list.begin(), list.end(), id);
+    if (off && it == list.end()) {
+        list.push_back(id);
+    } else if (!off && it != list.end()) {
+        list.erase(it);
+    } else {
+        return;
+    }
+    SaveList(L"lp_icons_off", list);
+}
+
+// ---- Dock icons: the same macOS icons on the dock's buttons ----
+// Every taskbar button's icon is the Image named "Icon", whose Source Windows
+// sets to the app's own icon (and sets again when the app starts or stops or
+// the button is reused for another app). When the app has one of the pack's
+// icons, or one the user picked in Launchpad, a WriteableBitmap of it takes
+// the Image's Source instead. The choice follows Launchpad's, so a picked
+// icon and "Use Windows Icon" apply to the dock too.
+
+constexpr PCWSTR kDockAppId = L"Appid:";  // the taskbar button's AutomationId
+constexpr size_t kMaxDockBitmaps = 64;
+
+std::wstring ItemString(IShellItem* item, SIGDN kind);  // defined below
+
+struct DockIcon {
+    winrt::weak_ref<wux::FrameworkElement> button;
+    winrt::weak_ref<wuxc::Image> image;
+    int64_t token = 0;                    // the Image's Source callback
+    wuxm::ImageSource applied{nullptr};   // our bitmap, while it's showing
+    wuxm::ImageSource original{nullptr};  // Windows' own Source, to put back
+    bool applying = false;                // inside ApplyDockIcon (its own Source set calls back)
+};
+[[clang::no_destroy]] std::optional<std::list<DockIcon>> g_dockIcons{std::in_place};
+[[clang::no_destroy]] std::unordered_map<std::wstring, wuxm::ImageSource> g_dockBitmaps;  // by file and size
+[[clang::no_destroy]] std::unordered_map<std::wstring, std::pair<std::wstring, std::wstring>>
+    g_dockNames;  // "Appid:" value -> the app's name and launch
+
+// Pack icons to fetch off the taskbar's thread, and the one job that does it.
+struct DockIconJob {
+    std::mutex lock;
+    std::vector<PackIcon> todo;
+    bool running = false;
+    bool again = false;
+    PTP_WORK work = nullptr;
+};
+[[clang::no_destroy]] DockIconJob g_dockJob;
+
+bool PackLoaded() {
+    std::lock_guard lock(g_packLock);
+    return g_pack.loaded;
+}
+
+void CALLBACK DockIconWorkProc(PTP_CALLBACK_INSTANCE, PVOID, PTP_WORK) {
+    HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    for (;;) {
+        {
+            std::lock_guard lock(g_dockJob.lock);
+            if (g_dockJob.todo.empty() && !g_dockJob.again) {
+                g_dockJob.running = false;
+                break;
+            }
+            g_dockJob.again = false;
+        }
+        EnsureIconPack();  // the listing, also when only an icon was queued
+        std::vector<PackIcon> todo;
+        {
+            std::lock_guard lock(g_dockJob.lock);
+            todo.swap(g_dockJob.todo);
+        }
+        for (auto& e : todo) {
+            std::wstring path;
+            FetchPackIconFile(e, path);
+        }
+        if (HWND w = g_modWindow) PostMessageW(w, kDockIconsMessage, 0, 0);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+}
+
+// Runs one icon's download (or just the pack's listing when null) and asks
+// for the dock's icons to be applied again once it's done.
+void DockIconQueue(PackIcon const* icon) {
+    if (g_unloading) return;
+    {
+        std::lock_guard lock(g_dockJob.lock);
+        if (!g_dockJob.work) return;
+        if (icon) {
+            bool known = false;
+            for (auto& e : g_dockJob.todo) {
+                if (e.sub == icon->sub && e.name == icon->name) {
+                    known = true;
+                    break;
+                }
+            }
+            if (!known) g_dockJob.todo.push_back(*icon);
+        } else {
+            g_dockJob.again = true;
+        }
+        if (g_dockJob.running) return;
+        g_dockJob.running = true;
+    }
+    SubmitThreadpoolWork(g_dockJob.work);
+}
+
+// The app's name and launch, as Launchpad knows them; for an app Launchpad
+// hasn't listed, the shell's display name.
+bool DockAppName(std::wstring const& rel, std::wstring& name, std::wstring& launch) {
+    auto it = g_dockNames.find(rel);
+    if (it != g_dockNames.end()) {
+        name = it->second.first;
+        launch = it->second.second;
+        return !name.empty();
+    }
+    std::pair<std::wstring, std::wstring> e;
+    {
+        std::lock_guard lock(g_lock);
+        for (auto& a : g_apps) {
+            if (a->id == rel) {
+                e = {a->name, a->launch};
+                break;
+            }
+        }
+    }
+    if (e.first.empty()) {
+        // "shell:AppsFolder\<id>" for an app id (an AUMID or a Start menu
+        // shortcut's parsing name); the path itself for a program file.
+        std::wstring full = L"shell:AppsFolder\\" + rel;
+        winrt::com_ptr<IShellItem> item;
+        if (FAILED(SHCreateItemFromParsingName(full.c_str(), nullptr, IID_PPV_ARGS(item.put())))) {
+            SHCreateItemFromParsingName(rel.c_str(), nullptr, IID_PPV_ARGS(item.put()));
+        }
+        if (item) {
+            std::wstring n = ItemString(item.get(), SIGDN_NORMALDISPLAY);
+            if (rel.find(L'\\') != std::wstring::npos) n = StripExtension(n);
+            if (!n.empty()) e = {n, full};
+        }
+    }
+    bool named = !e.first.empty();
+    g_dockNames[rel] = e;  // an empty name is tried again when the app list changes
+    name = e.first;
+    launch = e.second;
+    return named;
+}
+
+// The icon file the app should show on the dock right now: the one the user
+// picked, else its pack icon (fetched in the background when missing), else
+// empty for Windows' own icon.
+std::wstring DockIconPath(std::wstring const& rel) {
+    std::wstring name, launch;
+    DockAppName(rel, name, launch);
+    auto iconMap = LoadIconMap();
+    auto it = iconMap.find(rel);
+    if (it != iconMap.end()) return it->second;
+    if (!g_lpAutoIcons || IsPackOff(rel)) return std::wstring();
+    PackIcon pack;
+    if (!PackLookupLoaded(name, launch, pack)) {
+        if (!PackLoaded()) DockIconQueue(nullptr);  // the listing isn't in yet
+        return std::wstring();
+    }
+    std::wstring path = PackIconLocalPath(pack);
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        DockIconQueue(&pack);
+        return std::wstring();
+    }
+    return path;
+}
+
+// The icon file as a bitmap for XAML, its largest side `px` pixels.
+wuxm::ImageSource DockIconBitmap(std::wstring const& path, int px) {
+    std::wstring key = path + L"|" + std::to_wstring(px);
+    auto it = g_dockBitmaps.find(key);
+    if (it != g_dockBitmaps.end()) return it->second;
+    std::vector<BYTE> bytes, pixels;
+    int w = 0, h = 0;
+    if (!ReadFileBytes(path, bytes, kMaxIconBytes) ||
+        !DecodeImageBytes(bytes.data(), bytes.size(), px, pixels, w, h)) {
+        return nullptr;
+    }
+    wuxm::Imaging::WriteableBitmap bitmap(w, h);
+    BYTE* data = nullptr;
+    winrt::check_hresult(bitmap.PixelBuffer().as<IDockBufferByteAccess>()->Buffer(&data));
+    memcpy(data, pixels.data(), pixels.size());
+    bitmap.Invalidate();
+    // Drop the oldest entry when full (a full wipe would re-decode every icon
+    // on the next reapply, e.g. after an icon-size change).
+    while (g_dockBitmaps.size() >= kMaxDockBitmaps) g_dockBitmaps.erase(g_dockBitmaps.begin());
+    g_dockBitmaps.insert_or_assign(key, bitmap);
+    return bitmap;
+}
+
+// The bitmap a button should show, or null for Windows' own icon.
+wuxm::ImageSource DockIconFor(wux::FrameworkElement const& button) {
+    std::wstring id = wux::Automation::AutomationProperties::GetAutomationId(button).c_str();
+    size_t n = wcslen(kDockAppId);
+    if (id.size() <= n || _wcsnicmp(id.c_str(), kDockAppId, n) != 0) return nullptr;
+    std::wstring rel = TrimWs(id.substr(n));
+    if (rel.empty()) return nullptr;
+    std::wstring path = DockIconPath(rel);
+    if (path.empty()) return nullptr;
+    double dpi = 1.0;
+    try {
+        if (auto root = button.XamlRoot()) dpi = root.RasterizationScale();
+    } catch (...) {}
+    float load = std::max(g_iconLoadSize, g_iconSize);
+    int px = std::clamp((int)std::ceil(load * dpi), 32, 512);
+    return DockIconBitmap(path, px);
+}
+
+// Makes the button's icon match what its app should have now.
+void ApplyDockIcon(DockIcon& d) {
+    // Setting Source below fires the Image's Source callback; ignore that call.
+    if (d.applying) return;
+    d.applying = true;
+    struct Applying {
+        DockIcon& d;
+        ~Applying() { d.applying = false; }
+    } applying{d};
+    auto el = d.image.get();
+    auto btn = d.button.get();
+    if (!el || !btn) return;
+    wuxm::ImageSource cur{nullptr}, want{nullptr};
+    try {
+        cur = el.Source();
+        want = DockIconFor(btn);
+    } catch (...) {
+        return;
+    }
+    if (want) {
+        if (cur != want) {
+            if (cur != d.applied) d.original = cur;  // Windows set it since
+            try {
+                el.Source(want);
+            } catch (...) {}
+        }
+        d.applied = want;
+    } else if (d.applied) {
+        if (cur == d.applied) {
+            try {
+                if (d.original) el.Source(d.original);
+                else el.ClearValue(wuxc::Image::SourceProperty());
+            } catch (...) {}
+        }
+        d.applied = nullptr;
+        d.original = nullptr;
+    }
+}
+
+void TrackDockIcon(wux::FrameworkElement const& button, wux::FrameworkElement const& icon) {
+    if (g_unloading) return;
+    auto img = icon.try_as<wuxc::Image>();
+    if (!img) return;
+    for (auto& d : *g_dockIcons) {
+        if (d.image.get() == img) {
+            if (d.button.get() != button) d.button = winrt::make_weak(button);
+            ApplyDockIcon(d);
+            return;
+        }
+    }
+    DockIcon& d = g_dockIcons->emplace_back();
+    d.button = winrt::make_weak(button);
+    d.image = winrt::make_weak(img);
+    DockIcon* rec = &d;
+    try {
+        d.token = img.RegisterPropertyChangedCallback(
+            wuxc::Image::SourceProperty(),
+            [rec](wux::DependencyObject const&, wux::DependencyProperty const&) {
+                try {
+                    ApplyDockIcon(*rec);
+                } catch (...) {}
+            });
+    } catch (...) {}
+    ApplyDockIcon(d);
+}
+
+void PruneDockIcons() {
+    for (auto it = g_dockIcons->begin(); it != g_dockIcons->end();) {
+        if (it->button.get() && it->image.get()) {
+            ++it;
+            continue;
+        }
+        // The record goes: the Image's callback must go with it (it points at
+        // the record), and the Image gets its own Source back if it's still
+        // alive without its button.
+        if (auto el = it->image.get()) {
+            try {
+                el.UnregisterPropertyChangedCallback(wuxc::Image::SourceProperty(), it->token);
+                if (it->applied && el.Source() == it->applied) {
+                    if (it->original) el.Source(it->original);
+                    else el.ClearValue(wuxc::Image::SourceProperty());
+                }
+            } catch (...) {}
+        }
+        it = g_dockIcons->erase(it);
+    }
+}
+
+void RestoreDockIcons() {
+    for (auto& d : *g_dockIcons) {
+        auto el = d.image.get();
+        if (!el) continue;
+        try {
+            el.UnregisterPropertyChangedCallback(wuxc::Image::SourceProperty(), d.token);
+            if (d.applied && el.Source() == d.applied) {
+                if (d.original) el.Source(d.original);
+                else el.ClearValue(wuxc::Image::SourceProperty());
+            }
+        } catch (...) {}
+    }
+    g_dockIcons->clear();
+    g_dockBitmaps.clear();
+    g_dockNames.clear();
+}
+
+void ReapplyDockIcons() {
+    for (auto& d : *g_dockIcons) {
+        try {
+            ApplyDockIcon(d);
+        } catch (...) {}
+    }
+}
+
+// ---- Picker work, off the taskbar's thread ----
+
+[[clang::no_destroy]] std::mutex g_pickLock;  // g_catalog, and the picker apps' pixels/state
+[[clang::no_destroy]] IconCatalog g_catalog;
+std::atomic<bool> g_catalogLoading = false;
+std::atomic<int> g_pickGen = 0;  // bumped when the picker opens or closes
+
+struct PickIconJob {
+    int entry = -1;
+    int generation = 0;
+    std::wstring key, url;
+    AppPtr app;
+};
+
+void CALLBACK PickIconJobProc(PTP_CALLBACK_INSTANCE, PVOID param) {
+    std::unique_ptr<PickIconJob> job(static_cast<PickIconJob*>(param));
+    if (g_unloading || g_pickGen.load() != job->generation) return;
+    HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::vector<BYTE> bytes, px;
+    int w = 0, h = 0;
+    bool ok = FetchIconBytes(job->key, job->url, bytes) &&
+              DecodeImageBytes(bytes.data(), bytes.size(), 512, px, w, h);
+    if (SUCCEEDED(co)) CoUninitialize();
+    {
+        std::lock_guard lock(g_pickLock);
+        if (ok) {
+            job->app->pixels = std::move(px);
+            job->app->w = w;
+            job->app->h = h;
+            job->app->pickState = 2;
+        } else {
+            job->app->pickState = 3;
+        }
+    }
+    if (!ok || g_unloading || g_pickGen.load() != job->generation) return;
+    if (HWND mw = g_modWindow) {
+        PostMessageW(mw, kPickIconMessage, (WPARAM)job->entry, (LPARAM)job->generation);
+    }
+}
+
+struct PickApplyJob {
+    int entry = -1;
+    int generation = 0;
+    std::wstring key, url, appId;
+    AppPtr source;  // the catalog item's App: carries the pixels and the result
+};
+
+void CALLBACK PickApplyJobProc(PTP_CALLBACK_INSTANCE, PVOID param) {
+    std::unique_ptr<PickApplyJob> job(static_cast<PickApplyJob*>(param));
+    if (g_unloading || g_pickGen.load() != job->generation) return;
+    HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::vector<BYTE> bytes, px;
+    int w = 0, h = 0;
+    PCWSTR ext = nullptr;
+    bool ok = FetchIconBytes(job->key, job->url, bytes, &ext);
+    if (ok) {
+        {
+            std::lock_guard lock(g_pickLock);
+            if (job->source && !job->source->pixels.empty() &&
+                job->source->w > 0 && job->source->h > 0) {
+                px = job->source->pixels;
+                w = job->source->w;
+                h = job->source->h;
+            }
+        }
+        if (px.empty()) ok = DecodeImageBytes(bytes.data(), bytes.size(), 512, px, w, h);
+    }
+    std::wstring saved;
+    if (ok && ext) ok = PersistCustomIcon(job->appId, bytes, ext, saved);
+    if (SUCCEEDED(co)) CoUninitialize();
+    {
+        std::lock_guard lock(g_pickLock);
+        if (job->source) {
+            if (ok) {
+                job->source->pixels = std::move(px);
+                job->source->w = w;
+                job->source->h = h;
+                job->source->pickState = 2;
+                job->source->pickApply = 1;
+            } else {
+                job->source->pickApply = 2;
+            }
+        }
+    }
+    if (g_unloading || g_pickGen.load() != job->generation) return;
+    if (HWND mw = g_modWindow) {
+        PostMessageW(mw, kPickApplyMessage, (WPARAM)job->entry, (LPARAM)job->generation);
+    }
+}
+
+void CALLBACK CatalogLoadProc(PTP_CALLBACK_INSTANCE, PVOID) {
+    HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    IconCatalog cat;
+    bool ok = LoadCatalog(cat);
+    if (SUCCEEDED(co)) CoUninitialize();
+    if (ok) {
+        std::lock_guard lock(g_pickLock);
+        g_catalog = std::move(cat);
+    }
+    g_catalogLoading = false;
+    if (HWND mw = g_modWindow) PostMessageW(mw, kCatalogMessage, ok ? 1 : 0, 0);
+}
+
 // ---- Listing the apps and loading their icons (thread pool thread) ----
 
 std::wstring ItemString(IShellItem* item, SIGDN kind) {
@@ -5804,6 +8034,9 @@ bool GrabIcon(IShellItem* item, App& app) {
 void RunScan() {
     std::vector<AppPtr> previous = Apps();  // their icons are reused
     std::vector<AppPtr> result;
+    auto iconMap = LoadIconMap();  // icons the user picked from the online catalog
+    EnsureIconPack();              // the automatic macOS icons (WACOS's pack)
+    auto packOff = LoadPackOffList();
 
     auto add = [&](IShellItem* item, std::wstring const& id, std::wstring const& name,
                    std::wstring const& launch, bool custom) {
@@ -5811,10 +8044,25 @@ void RunScan() {
         for (auto& r : result) {
             if (r->id == id) return;
         }
+        // Which icon this app is meant to have now: 2 the user's pick, 1 the
+        // pack's, 0 Windows' own. Only an app whose icon is still the right
+        // kind is reused, so a settings change or a new pick takes effect.
+        bool hasUserIcon = iconMap.find(id) != iconMap.end();
+        PackIcon packIcon;
+        bool hasPack = false;
+        if (!hasUserIcon && g_lpAutoIcons && !InIdList(packOff, id)) {
+            hasPack = PackLookup(name, launch, packIcon);
+        }
+        int desired = hasUserIcon ? 2 : hasPack ? 1 : 0;
         for (auto& p : previous) {
             if (p->id == id) {
-                result.push_back(p);
-                return;
+                if (p->iconSource == desired) {
+                    // Its pack icon was still being fetched: try the download again.
+                    if (p->packPending && hasPack) DockIconQueue(&packIcon);
+                    result.push_back(p);
+                    return;
+                }
+                break;
             }
         }
         auto app = std::make_shared<App>();
@@ -5823,7 +8071,41 @@ void RunScan() {
         app->lower = Lower(name);
         app->launch = launch;
         app->custom = custom;
-        if (GrabIcon(item, *app)) result.push_back(app);
+        bool got = false;
+        if (hasUserIcon) {
+            std::vector<BYTE> bytes, px;
+            int w = 0, h = 0;
+            if (ReadFileBytes(iconMap[id], bytes, kMaxIconBytes) &&
+                DecodeImageBytes(bytes.data(), bytes.size(), 512, px, w, h)) {
+                app->pixels = std::move(px);
+                app->w = w;
+                app->h = h;
+                app->iconSource = 2;
+                got = true;
+            }
+        }
+        if (!got && hasPack) {
+            std::vector<BYTE> px;
+            int w = 0, h = 0;
+            if (LoadPackIconPixels(packIcon, px, w, h, false)) {
+                app->pixels = std::move(px);
+                app->w = w;
+                app->h = h;
+                app->iconSource = 1;
+                got = true;
+            } else {
+                // Not on disk yet: the dock job fetches it (the scan shouldn't
+                // wait on the network for each icon); Windows' own icon shows
+                // until then, and RefreshPendingPackIcons swaps it in.
+                DockIconQueue(&packIcon);
+                app->packPending = true;
+            }
+        }
+        if (!got) {
+            got = GrabIcon(item, *app);
+            app->iconSource = desired;  // the kind it's meant to have; not rebuilt on every scan
+        }
+        if (got) result.push_back(app);
     };
 
     if (g_lpAllApps) {
@@ -5980,6 +8262,16 @@ struct Ui {
     int hoverKey = kNoHover;
     bool mergeReady = false;
     D2D1_RECT_F addBtn{}, doneBtn{};
+
+    // Icon picker (see "Icon picker" below)
+    bool picking = false;
+    std::wstring pickAppId;        // the app whose icon is being replaced
+    std::vector<AppPtr> pickApps;  // one per catalog entry, made as they are seen
+    bool pickReady = false, pickLoading = false, pickFailed = false;
+    bool pickSetFailed = false;  // the last click on an icon couldn't be saved
+    bool pickApplying = false;
+    int pickApplyEntry = -1;
+    int pickGeneration = 0;
 };
 
 Ui* g_ui = nullptr;
@@ -5987,6 +8279,7 @@ Ui* g_ui = nullptr;
 void WakeFrameLoop(Ui& u);
 void PauseFrameLoop(Ui& u);
 void IdleTick(Ui& u);
+void DispatchVisiblePickIcons(Ui& u);
 
 // ---- One frame per screen refresh ----
 // A thread waits for the compositor (DwmFlush) and posts a message to the window
@@ -6489,6 +8782,15 @@ void LayoutFolder(Ui& u) {
 // ---- Drawing ----
 
 void EnsureBitmap(Ui& u, App& a) {
+    if (a.pickEntry >= 0) {
+        // A catalog icon's pixels are filled in by worker threads.
+        if (a.bitmap) return;
+        std::lock_guard lock(g_pickLock);
+        if (!a.bitmap && !a.pixels.empty()) {
+            MakeBitmap(u, a.pixels.data(), a.w, a.h, a.bitmap.put());
+        }
+        return;
+    }
     if (!a.bitmap && !a.pixels.empty()) MakeBitmap(u, a.pixels.data(), a.w, a.h, a.bitmap.put());
 }
 
@@ -6792,6 +9094,16 @@ void DrawContent(Ui& u, float e) {
 
     DrawSearch(u, e, g);
     DrawPowerButton(u, e);
+    if (u.picking) {
+        DispatchVisiblePickIcons(u);
+        PCWSTR title = u.pickApplying   ? L"Setting the Icon..."
+                       : u.pickSetFailed ? L"Couldn't Set the Icon"
+                                         : L"Choose an Icon";
+        D2D1_RECT_F tr{40.0f * s, 8.0f * s, W - 40.0f * s, 8.0f * s + 30.0f * s};
+        u.rt->DrawText(title, (UINT32)wcslen(title), u.titleFmt.get(), &tr,
+                       Brush(u, 1, 1, 1, 0.95f * e), D2D1_DRAW_TEXT_OPTIONS_NONE,
+                       DWRITE_MEASURING_MODE_NATURAL);
+    }
 
     int n = (int)u.shown.size();
     // The icons that are magnified are drawn last, over their neighbors.
@@ -6825,7 +9137,14 @@ void DrawContent(Ui& u, float e) {
     }
 
     if (n == 0) {
-        PCWSTR msg = u.query.empty() ? (g_scanned ? L"No apps" : L"Loading apps...") : L"No Results";
+        PCWSTR msg;
+        if (u.picking) {
+            msg = u.pickFailed ? L"Couldn't load the icon catalog"
+                               : (u.pickLoading || !u.pickReady) ? L"Loading icons..."
+                                                                 : L"No Results";
+        } else {
+            msg = u.query.empty() ? (g_scanned ? L"No apps" : L"Loading apps...") : L"No Results";
+        }
         D2D1_RECT_F r{0, H * 0.4f, W, H * 0.4f + 40.0f * s};
         u.rt->DrawText(msg, (UINT32)wcslen(msg), u.bigFmt.get(), &r, Brush(u, 1, 1, 1, 0.8f * e),
                        D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
@@ -7228,6 +9547,403 @@ void AddAppDialog() {
     SubmitThreadpoolWork(g_pickWork);
 }
 
+// ---- Icon picker: replacing an app's Launchpad icon from the online catalog ----
+// "Change Icon..." turns the grid into the catalog's own grid, with the same
+// search field (prefilled with the app's name), magnification, paging and
+// keyboard controls. The catalog's icons load on worker threads as their page
+// comes into view; clicking one saves it for the app and returns to the app
+// grid with the new icon.
+
+void SetQuery(Ui& u, std::wstring q);
+
+void PrunePickIcons(Ui& u);
+
+void ClearPickApps(Ui& u) {
+    for (auto& a : u.pickApps) {
+        if (a) {
+            a->bitmap = nullptr;
+            a->mini = nullptr;
+        }
+    }
+    u.pickApps.clear();
+}
+
+// The picker's grid: the catalog entries matching the query, in WACOS's order.
+void PickBuild(Ui& u) {
+    std::vector<AppPtr> list;
+    {
+        std::lock_guard lock(g_pickLock);
+        if (!g_catalog.icons.empty()) {
+            if (u.pickApps.size() < g_catalog.icons.size()) {
+                u.pickApps.resize(g_catalog.icons.size());
+            }
+            std::vector<int> matches = SearchCatalog(g_catalog, u.query);
+            list.reserve(matches.size());
+            for (int idx : matches) {
+                size_t i = (size_t)idx;
+                AppPtr& slot = u.pickApps[i];
+                if (!slot) {
+                    IconEntry const& e = g_catalog.icons[i];
+                    slot = std::make_shared<App>();
+                    slot->id = L"pick:" + e.id;
+                    slot->name = e.name;
+                    slot->lower = e.lowerName;
+                    slot->custom = true;
+                    slot->pickEntry = idx;
+                }
+                list.push_back(slot);
+            }
+        }
+    }
+    u.shown = std::move(list);
+    u.pages = std::max(1, ((int)u.shown.size() + u.perPage - 1) / u.perPage);
+    u.page = std::clamp(u.page, 0, u.pages - 1);
+    if (u.sel >= (int)u.shown.size()) u.sel = (int)u.shown.size() - 1;
+    for (int i = 0; i < (int)u.shown.size(); i++) {
+        App& a = *u.shown[i];
+        CellPos(u, i, a.x, a.y);
+        a.placed = true;
+    }
+    PrunePickIcons(u);
+}
+
+// Lets go of the icons of pages far from the one on screen, so browsing the
+// catalog doesn't keep hundreds of icons in memory. They stay in the disk
+// cache and are read again when the user comes back to them.
+void PrunePickIcons(Ui& u) {
+    int n = (int)u.shown.size();
+    int keepFrom = u.page * u.perPage, keepTo = std::min(n, (u.page + 2) * u.perPage);
+    std::lock_guard lock(g_pickLock);
+    for (size_t i = 0; i < u.pickApps.size(); i++) {
+        AppPtr& slot = u.pickApps[i];
+        if (!slot || slot->pickState == 0 || slot.use_count() > 1) continue;
+        bool keep = false;
+        for (int k = keepFrom; k < keepTo; k++) {
+            if (u.shown[k]->pickEntry == (int)i) {
+                keep = true;
+                break;
+            }
+        }
+        if (keep) continue;
+        slot->bitmap = nullptr;
+        slot->pixels.clear();
+        slot->pixels.shrink_to_fit();
+        slot->w = slot->h = 0;
+        slot->pickState = 0;
+    }
+}
+
+void EndIconPicker(Ui& u) {
+    u.picking = false;
+    u.pickAppId.clear();
+    u.pickApplying = false;
+    u.pickApplyEntry = -1;
+    u.pickReady = false;
+    u.pickLoading = false;
+    u.pickFailed = false;
+    u.pickSetFailed = false;
+    u.pickGeneration++;
+    g_pickGen = u.pickGeneration;
+    ClearPickApps(u);
+    u.needRender = true;
+}
+
+// Back to the app grid, with the search cleared.
+void CancelIconPicker(Ui& u) {
+    EndIconPicker(u);
+    SetQuery(u, L"");
+}
+
+void BeginIconPicker(Ui& u, AppPtr app) {
+    if (!u.visible || !app || app->folder) return;
+    if (u.picking) ClearPickApps(u);
+    u.picking = true;
+    u.pickAppId = app->id;
+    u.pickGeneration++;
+    g_pickGen = u.pickGeneration;
+    u.pickApplying = false;
+    u.pickApplyEntry = -1;
+    u.pickSetFailed = false;
+    u.fv = FolderView{};
+    u.edit = false;
+    u.dragging = u.swiping = u.touching = false;
+    u.mergeId.clear();
+    u.mergeReady = false;
+    u.page = 0;
+    u.pageOffset = 0;
+    u.pageVel = 0;
+    {
+        std::lock_guard lock(g_pickLock);
+        u.pickReady = !g_catalog.icons.empty();
+    }
+    u.pickFailed = false;
+    u.pickLoading = !u.pickReady;
+    if (!u.pickReady) {
+        bool expected = false;
+        if (g_catalogLoading.compare_exchange_strong(expected, true)) {
+            if (!TrySubmitThreadpoolCallback(CatalogLoadProc, nullptr, nullptr)) {
+                g_catalogLoading = false;
+            }
+        }
+    }
+    SetQuery(u, app->name);  // fills the picker grid (empty until the catalog loads)
+    u.needRender = true;
+    WakeFrameLoop(u);
+}
+
+// Starts fetching the catalog icon for one entry, if nobody has yet.
+void RequestPickIcon(Ui& u, int entry) {
+    PickIconJob* job = nullptr;
+    {
+        std::lock_guard lock(g_pickLock);
+        if (entry < 0 || entry >= (int)g_catalog.icons.size() ||
+            entry >= (int)u.pickApps.size()) {
+            return;
+        }
+        AppPtr a = u.pickApps[entry];
+        if (!a || a->pickState != 0) return;
+        a->pickState = 1;
+        IconEntry const& e = g_catalog.icons[entry];
+        job = new PickIconJob();
+        job->entry = entry;
+        job->generation = u.pickGeneration;
+        job->key = e.id;
+        job->url = e.iconUrl.empty() ? e.thumbUrl : e.iconUrl;
+        job->app = a;
+    }
+    if (!TrySubmitThreadpoolCallback(PickIconJobProc, job, nullptr)) {
+        std::lock_guard lock(g_pickLock);
+        job->app->pickState = 0;
+        delete job;
+    }
+}
+
+// Asks for the icons of what's on screen (and of the next page, ready for
+// swiping). Only these are downloaded and kept.
+void DispatchVisiblePickIcons(Ui& u) {
+    int n = (int)u.shown.size();
+    if (n <= 0) return;
+    int from = u.page * u.perPage;
+    int to = std::min(n, (u.page + 2) * u.perPage);
+    for (int i = from; i < to; i++) {
+        int entry = u.shown[i]->pickEntry;
+        if (entry >= 0) RequestPickIcon(u, entry);
+    }
+}
+
+// The chosen entry's icon is fetched (or taken from the cache), saved for the
+// app and set on it.
+void ApplyPick(Ui& u, int index) {
+    if (!u.picking || u.pickApplying || u.pickFailed) return;
+    if (index < 0 || index >= (int)u.shown.size()) return;
+    int entry = u.shown[index]->pickEntry;
+    if (entry < 0) return;
+    PickApplyJob* job = nullptr;
+    {
+        std::lock_guard lock(g_pickLock);
+        if (entry >= (int)g_catalog.icons.size() || entry >= (int)u.pickApps.size() ||
+            !u.pickApps[entry]) {
+            return;
+        }
+        IconEntry const& e = g_catalog.icons[entry];
+        job = new PickApplyJob();
+        job->entry = entry;
+        job->generation = u.pickGeneration;
+        job->key = e.id;
+        job->url = e.iconUrl.empty() ? e.thumbUrl : e.iconUrl;
+        job->appId = u.pickAppId;
+        job->source = u.pickApps[entry];
+    }
+    if (!TrySubmitThreadpoolCallback(PickApplyJobProc, job, nullptr)) {
+        delete job;
+        return;
+    }
+    u.pickApplying = true;
+    u.pickApplyEntry = entry;
+    u.pickSetFailed = false;
+    u.needRender = true;
+    WakeFrameLoop(u);
+}
+
+// On the taskbar's thread: the catalog has loaded (or failed to).
+void CatalogDone(bool ok) {
+    Ui* u = g_ui;
+    if (!u || !u->visible || !u->picking) return;
+    u->pickLoading = false;
+    if (ok) {
+        u->pickReady = true;
+        u->pickFailed = false;
+        PickBuild(*u);
+    } else {
+        u->pickReady = false;
+        u->pickFailed = true;
+        u->shown.clear();
+        u->pages = 1;
+        u->page = 0;
+        u->sel = -1;
+    }
+    u->needRender = true;
+    WakeFrameLoop(*u);
+}
+
+void PickIconReady(int entry, int gen) {
+    Ui* u = g_ui;
+    if (!u || !u->visible || !u->picking || gen != u->pickGeneration) return;
+    if (entry < 0 || entry >= (int)u->pickApps.size() || !u->pickApps[entry]) return;
+    if (u->rt) EnsureBitmap(*u, *u->pickApps[entry]);
+    u->needRender = true;
+    WakeFrameLoop(*u);
+}
+
+void ApplyPickDone(int entry, int gen) {
+    Ui* u = g_ui;
+    if (!u || !u->visible || !u->picking || gen != u->pickGeneration) return;
+    u->pickApplying = false;
+    u->pickApplyEntry = -1;
+    std::wstring appId = u->pickAppId;
+    std::vector<BYTE> px;
+    int w = 0, h = 0;
+    bool ok = false;
+    {
+        std::lock_guard lock(g_pickLock);
+        if (entry >= 0 && entry < (int)u->pickApps.size() && u->pickApps[entry]) {
+            AppPtr& src = u->pickApps[entry];
+            if (src->pickApply == 1 && !src->pixels.empty()) {
+                px = src->pixels;
+                w = src->w;
+                h = src->h;
+                ok = true;
+            }
+        }
+    }
+    if (!ok) {
+        Wh_Log(L"[launchpad] the chosen icon could not be set");
+        u->pickSetFailed = true;
+        u->needRender = true;
+        WakeFrameLoop(*u);
+        return;
+    }
+    {
+        std::lock_guard lock(g_lock);
+        for (auto& a : g_apps) {
+            if (a->id != appId) continue;
+            a->bitmap = nullptr;
+            a->mini = nullptr;
+            a->pixels = px;
+            a->w = w;
+            a->h = h;
+            a->iconSource = 2;
+            a->packPending = false;
+        }
+    }
+    EndIconPicker(*u);
+    ReapplyDockIcons();
+    SetQuery(*u, L"");
+    u->needRender = true;
+    WakeFrameLoop(*u);
+}
+
+// Loads the icon `app` should show right now: the one the user picked, else
+// its macOS icon from the pack (when the automatic icons are on and the app
+// isn't set to keep its Windows icon), else Windows' own.
+void RefreshAppIcon(AppPtr app) {
+    if (!app || app->folder) return;
+    std::vector<BYTE> px;
+    int w = 0, h = 0, source = 0;
+    bool pendingPack = false;
+    auto iconMap = LoadIconMap();
+    auto iconIt = iconMap.find(app->id);
+    if (iconIt != iconMap.end()) {
+        std::vector<BYTE> bytes;
+        if (ReadFileBytes(iconIt->second, bytes, kMaxIconBytes) &&
+            DecodeImageBytes(bytes.data(), bytes.size(), 512, px, w, h)) {
+            source = 2;
+        }
+    }
+    if (!source && g_lpAutoIcons && !IsPackOff(app->id)) {
+        PackIcon packIcon;
+        if (PackLookupLoaded(app->name, app->launch, packIcon)) {
+            if (LoadPackIconPixels(packIcon, px, w, h, false)) {
+                source = 1;
+            } else {
+                // Not on disk yet: fetched in the background, and swapped in
+                // by RefreshPendingPackIcons when it arrives.
+                DockIconQueue(&packIcon);
+                pendingPack = true;
+            }
+        }
+    }
+    if (!source) {
+        winrt::com_ptr<IShellItem> item;
+        if (FAILED(SHCreateItemFromParsingName(app->launch.c_str(), nullptr,
+                                               IID_PPV_ARGS(item.put())))) {
+            return;
+        }
+        App fresh;
+        if (!GrabIcon(item.get(), fresh)) return;
+        px = std::move(fresh.pixels);
+        w = fresh.w;
+        h = fresh.h;
+        source = 0;
+    }
+    {
+        std::lock_guard lock(g_lock);
+        for (auto& a : g_apps) {
+            if (a->id != app->id) continue;
+            a->bitmap = nullptr;
+            a->mini = nullptr;
+            a->pixels = px;
+            a->w = w;
+            a->h = h;
+            a->iconSource = pendingPack ? 1 : source;
+            a->packPending = pendingPack;
+        }
+    }
+    ReapplyDockIcons();
+}
+
+// Forgets the icon the user picked: the app goes back to its automatic macOS
+// icon from the pack, or to Windows' own when the pack has none.
+void ResetAppIcon(AppPtr app) {
+    if (!app || app->folder) return;
+    ClearCustomIcon(app->id);
+    RefreshAppIcon(app);
+}
+
+// The pack icons that were still being downloaded when the app list was made:
+// the dock job has just finished fetching, so put the ones that arrived on
+// their apps.
+void RefreshPendingPackIcons() {
+    if (!g_lpAutoIcons) return;
+    bool changed = false;
+    for (auto& a : Apps()) {
+        if (!a || a->folder || !a->packPending) continue;
+        PackIcon pack;
+        if (!PackLookupLoaded(a->name, a->launch, pack)) continue;
+        std::vector<BYTE> px;
+        int w = 0, h = 0;
+        if (!LoadPackIconPixels(pack, px, w, h, false)) continue;
+        {
+            std::lock_guard lock(g_lock);
+            if (!a->packPending) continue;  // changed meanwhile (a pick, a refresh)
+            a->bitmap = nullptr;
+            a->mini = nullptr;
+            a->pixels = std::move(px);
+            a->w = w;
+            a->h = h;
+            a->iconSource = 1;
+            a->packPending = false;
+        }
+        changed = true;
+    }
+    if (changed) {
+        if (Ui* u = g_ui) {
+            u->needRender = true;
+            WakeFrameLoop(*u);
+        }
+    }
+}
+
 // ---- Opening and closing ----
 
 // Hides the window but keeps its render target; app textures are released below
@@ -7272,6 +9988,19 @@ void Hide(Ui& u) {
     u.ptrIn = false;
     u.launchedId.clear();
     u.edit = false;
+    if (u.picking || !u.pickApps.empty()) {
+        u.picking = false;
+        u.pickAppId.clear();
+        u.pickApplying = false;
+        u.pickApplyEntry = -1;
+        u.pickReady = false;
+        u.pickLoading = false;
+        u.pickFailed = false;
+        u.pickSetFailed = false;
+        u.pickGeneration++;
+        g_pickGen = u.pickGeneration;
+        ClearPickApps(u);
+    }
     u.openT = 0;
     u.query.clear();
     u.sel = -1;
@@ -7324,6 +10053,7 @@ void GoPage(Ui& u, int p) {
     if (p != u.page) {
         u.page = p;
         u.needRender = true;
+        if (u.picking) PrunePickIcons(u);
     }
 }
 
@@ -7341,7 +10071,8 @@ void SetQuery(Ui& u, std::wstring q) {
     u.query = std::move(q);
     u.page = 0;
     u.sel = u.query.empty() ? -1 : 0;
-    BuildShown(u);
+    if (u.picking) PickBuild(u);
+    else BuildShown(u);
     u.needRender = true;
 }
 
@@ -7621,7 +10352,7 @@ void OnMove(Ui& u, float x, float y) {
     }
     float dist = (float)std::hypot(x - u.downPt.x, y - u.downPt.y);
     if (!u.dragging && !u.swiping && dist > 8.0f * u.s) {
-        if (u.downItem >= 0 && u.query.empty()) {
+        if (u.downItem >= 0 && u.query.empty() && !u.picking) {
             App& a = *u.shown[u.downItem];
             u.dragging = true;
             u.dragIdx = u.downItem;
@@ -7709,6 +10440,10 @@ void OnUp(Ui& u, float x, float y) {
     }
     int item = HitItem(u, x, y);
     if (u.downItem >= 0 && item == u.downItem) {
+        if (u.picking) {
+            ApplyPick(u, item);
+            return;
+        }
         if (u.shown[item]->folder || !u.edit) Launch(u, item);
         return;
     }
@@ -7726,7 +10461,9 @@ void OnUp(Ui& u, float x, float y) {
         return;
     }
     if (u.downItem < 0 && !OnSearchField(u, x, y)) {
-        if (u.edit) {
+        if (u.picking) {
+            // A click beside the grid stays in the picker (Esc leaves it).
+        } else if (u.edit) {
             u.edit = false;
         } else if (g_lpCloseOnClickOutside) {
             Close(false);
@@ -7734,9 +10471,23 @@ void OnUp(Ui& u, float x, float y) {
     }
 }
 
-enum { kCmdOpen = 1, kCmdHide, kCmdAdd, kCmdEdit, kCmdReset, kCmdRename, kCmdDisband, kCmdTakeOut };
+enum {
+    kCmdOpen = 1,
+    kCmdHide,
+    kCmdAdd,
+    kCmdEdit,
+    kCmdReset,
+    kCmdRename,
+    kCmdDisband,
+    kCmdTakeOut,
+    kCmdChangeIcon,
+    kCmdResetIcon,
+    kCmdUseWindowsIcon,
+    kCmdUseMacIcon
+};
 
 void OnContext(Ui& u, float x, float y) {
+    if (u.picking) return;
     bool inFolder = FolderOpen(u);
     int item = inFolder ? FolderHit(u, x, y) : HitItem(u, x, y);
     AppPtr app;
@@ -7748,6 +10499,12 @@ void OnContext(Ui& u, float x, float y) {
             AppendMenuW(m, MF_STRING, kCmdOpen, L"Open");
             AppendMenuW(m, MF_STRING, kCmdTakeOut, L"Remove from Folder");
             AppendMenuW(m, MF_STRING, kCmdHide, L"Hide from Launchpad");
+            AppendMenuW(m, MF_STRING, kCmdChangeIcon, L"Change Icon...");
+            if (HasCustomIcon(app->id)) AppendMenuW(m, MF_STRING, kCmdResetIcon, L"Reset Icon");
+            if (app->iconSource == 1) {
+                AppendMenuW(m, MF_STRING, kCmdUseWindowsIcon, L"Use Windows Icon");
+            }
+            if (IsPackOff(app->id)) AppendMenuW(m, MF_STRING, kCmdUseMacIcon, L"Use macOS Icon");
             AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         }
         AppendMenuW(m, MF_STRING, kCmdRename, L"Rename Folder");
@@ -7761,6 +10518,14 @@ void OnContext(Ui& u, float x, float y) {
             } else {
                 AppendMenuW(m, MF_STRING, kCmdHide,
                             app->custom ? L"Remove from Launchpad" : L"Hide from Launchpad");
+                AppendMenuW(m, MF_STRING, kCmdChangeIcon, L"Change Icon...");
+                if (HasCustomIcon(app->id)) AppendMenuW(m, MF_STRING, kCmdResetIcon, L"Reset Icon");
+                if (app->iconSource == 1) {
+                    AppendMenuW(m, MF_STRING, kCmdUseWindowsIcon, L"Use Windows Icon");
+                }
+                if (IsPackOff(app->id)) {
+                    AppendMenuW(m, MF_STRING, kCmdUseMacIcon, L"Use macOS Icon");
+                }
             }
             AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         }
@@ -7799,6 +10564,24 @@ void OnContext(Ui& u, float x, float y) {
         case kCmdAdd: PostMessage(g_modWindow, kAddMessage, 0, 0); break;
         case kCmdEdit: u.edit = !u.edit; break;
         case kCmdReset: ResetLayoutNow(); break;
+        case kCmdChangeIcon:
+            if (app && !app->folder) BeginIconPicker(u, app);
+            break;
+        case kCmdResetIcon:
+            if (app && !app->folder) ResetAppIcon(app);
+            break;
+        case kCmdUseWindowsIcon:
+            if (app && !app->folder) {
+                SetPackOff(app->id, true);
+                RefreshAppIcon(app);
+            }
+            break;
+        case kCmdUseMacIcon:
+            if (app && !app->folder) {
+                SetPackOff(app->id, false);
+                RefreshAppIcon(app);
+            }
+            break;
     }
     u.needRender = true;
 }
@@ -7857,6 +10640,28 @@ void OnWheel(Ui& u, int delta, bool horizontal) {
 
 void OnKey(Ui& u, WPARAM key) {
     u.needRender = true;
+    if (u.picking) {
+        switch (key) {
+            case VK_ESCAPE: CancelIconPicker(u); break;
+            case VK_RETURN: if (!u.pickApplying) ApplyPick(u, u.sel >= 0 ? u.sel : 0); break;
+            case VK_BACK:
+                if (!u.query.empty()) {
+                    std::wstring q = u.query;
+                    q.pop_back();
+                    SetQuery(u, q);
+                }
+                break;
+            case VK_LEFT: MoveSel(u, -1); break;
+            case VK_RIGHT: MoveSel(u, 1); break;
+            case VK_UP: MoveSel(u, u.sel < 0 ? 1 : -u.cols); break;
+            case VK_DOWN: MoveSel(u, u.sel < 0 ? 1 : u.cols); break;
+            case VK_PRIOR: GoPage(u, u.page - 1); break;
+            case VK_NEXT: GoPage(u, u.page + 1); break;
+            case VK_HOME: GoPage(u, 0); break;
+            case VK_END: GoPage(u, u.pages - 1); break;
+        }
+        return;
+    }
     if (FolderOpen(u)) {
         FolderView& f = u.fv;
         switch (key) {
@@ -8044,7 +10849,8 @@ void Tick(Ui& u) {
     }
 
     // Holding an icon starts rearranging.
-    if (u.down && u.downItem >= 0 && !u.dragging && !u.edit && now - u.downTime > 650) {
+    if (u.down && u.downItem >= 0 && !u.dragging && !u.edit && !u.picking &&
+        now - u.downTime > 650) {
         u.edit = true;
         u.suppressClick = true;
     }
@@ -8436,6 +11242,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 a->bitmap = nullptr;
                 a->mini = nullptr;
             }
+            for (auto& a : u->pickApps) {
+                if (a) {
+                    a->bitmap = nullptr;
+                    a->mini = nullptr;
+                }
+            }
+            u->pickApps.clear();
+            u->picking = false;
+            u->pickGeneration++;
+            g_pickGen = u->pickGeneration;
             {
                 std::lock_guard lock(g_lock);
                 for (auto& a : g_apps) {
@@ -8549,6 +11365,13 @@ void Show() {
     u->pageOffset = 0;
     u->pageVel = 0;
     u->closing = u->busy = u->edit = false;
+    u->picking = false;
+    u->pickApplying = false;
+    u->pickApplyEntry = -1;
+    u->pickSetFailed = false;
+    u->pickGeneration++;
+    g_pickGen = u->pickGeneration;
+    if (!u->pickApps.empty()) ClearPickApps(*u);
     u->down = u->dragging = u->swiping = u->touching = u->downInFolder = false;
     u->dragIdx = u->downItem = u->downBadge = -1;
     u->mergeId.clear();
@@ -8620,6 +11443,9 @@ void AddDone() {
 }
 
 void AppsReady() {
+    // The app list changed: look the dock's apps up again (names and icons).
+    g_dockNames.clear();
+    ReapplyDockIcons();
     Ui* u = g_ui;
     if (!u) {
         Prewarm();
@@ -8628,7 +11454,7 @@ void AppsReady() {
     auto hidden = LoadList(L"lp_hidden");
     u->hidden = std::unordered_set<std::wstring>(hidden.begin(), hidden.end());
     if (u->visible) {
-        BuildShown(*u);
+        if (!u->picking) BuildShown(*u);
         u->needRender = true;
         WakeFrameLoop(*u);
     }
@@ -8823,6 +11649,8 @@ void LaunchpadScanSoon() { Launchpad::ScanSoon(); }
 void LaunchpadInit() {
     Launchpad::g_scanWork = CreateThreadpoolWork(Launchpad::ScanCallback, nullptr, nullptr);
     Launchpad::g_pickWork = CreateThreadpoolWork(Launchpad::PickCallback, nullptr, nullptr);
+    Launchpad::g_dockJob.work =
+        CreateThreadpoolWork(Launchpad::DockIconWorkProc, nullptr, nullptr);
 }
 
 // On the taskbar's thread.
@@ -8859,11 +11687,20 @@ void LaunchpadShutdownWork() {
         CloseThreadpoolWork(Launchpad::g_scanWork);
         Launchpad::g_scanWork = nullptr;
     }
+    if (Launchpad::g_dockJob.work) {
+        WaitForThreadpoolWorkCallbacks(Launchpad::g_dockJob.work, FALSE);
+        CloseThreadpoolWork(Launchpad::g_dockJob.work);
+        Launchpad::g_dockJob.work = nullptr;
+        std::lock_guard jobLock(Launchpad::g_dockJob.lock);
+        Launchpad::g_dockJob.todo.clear();
+        Launchpad::g_dockJob.again = false;
+        Launchpad::g_dockJob.running = false;
+    }
     std::lock_guard lock(Launchpad::g_lock);
     Launchpad::g_apps.clear();
 }
 
-bool LaunchpadModMessage(UINT msg, WPARAM wParam) {
+bool LaunchpadModMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     using namespace Launchpad;
     HWND w = g_modWindow;
     switch (msg) {
@@ -8891,6 +11728,19 @@ bool LaunchpadModMessage(UINT msg, WPARAM wParam) {
         case kAppsReadyMessage:
             AppsReady();
             return true;
+        case kCatalogMessage:
+            CatalogDone(wParam != 0);
+            return true;
+        case kPickIconMessage:
+            PickIconReady((int)wParam, (int)lParam);
+            return true;
+        case kPickApplyMessage:
+            ApplyPickDone((int)wParam, (int)lParam);
+            return true;
+        case kDockIconsMessage:
+            ReapplyDockIcons();
+            RefreshPendingPackIcons();
+            return true;
         case WM_TIMER:
             if (wParam == kCornerTimer) {
                 CornerTick();
@@ -8912,7 +11762,7 @@ bool LaunchpadModMessage(UINT msg, WPARAM wParam) {
 }
 
 LRESULT CALLBACK ModWindowProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (LaunchpadModMessage(msg, wParam)) return 0;
+    if (LaunchpadModMessage(msg, wParam, lParam)) return 0;
     if (msg == SharedRaw::Msg()) {
         // The mouse's movement, passed on by the other mod (see SharedRaw).
         if (!g_unloading) {
@@ -8937,6 +11787,10 @@ LRESULT CALLBACK ModWindowProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
             UpdateOverWindows();
             return 0;
         case WM_TIMER:
+            if (wParam == kGlassTimer) {
+                try { GlassTick(); } catch (...) {}
+                return 0;
+            }
             if (wParam == kHealTimer) {
                 // Hide taskbar buttons parked far outside the active row.
                 try {
@@ -9471,7 +12325,7 @@ DWORD GetProcessIdFromButton(wux::UIElement element) {
     // necessarily the one producing audio (and can occasionally be stale),
     // so inspect every item and prefer the one with an active audio session.
     if (void* udkGroup = GetUdkTaskGroup(element)) {
-        if (void* group = GetNativeTaskGroup(udkGroup)) {
+        if (void* group = AppVolume::GetNativeTaskGroup(udkGroup)) {
             HDPA items = GetTaskItemsArray(group);
             if (items) {
                 const int count = DPA_GetPtrCount(items);
@@ -10496,6 +13350,276 @@ void Uninit() {
 
 }  // namespace AppVolume
 
+// ---------------------------------------------------------------------------
+// Genie minimize integration (MacOS Minimize Animation mod)
+// ---------------------------------------------------------------------------
+// The MacOS Minimize Animation mod ("genie") discovers a dock by the window
+// properties and messages of WinMac Dock's protocol, so this mod speaks the
+// same protocol on each taskbar window:
+//
+//   WinMac.Dock.GenieEdge.v2        1 = bottom edge (2 = left, 3 = right, 4 = top)
+//   WinMac.Dock.GenieCenter.v2      packed screen pixel x/y of the dock's center
+//   WinMac.Dock.GenieIconPixels.v2  resting icon size in pixels (neck width)
+//   WinMac.Dock.GenieLookup.v3      "ask me where an app's icon is" flag
+//   WinMac.Dock.GenieMaterial.v3    the taskbar window itself: the animation is
+//                                   placed behind it (GenieMaterial.v3)
+//   WinMac.Dock.GenieReveal.v1      message posted by the genie mod (wParam =
+//                                   hold time in ms) to show the dock while it
+//                                   animates to/from a hidden dock
+//   WinMac.Dock.GenieLookup.v3      message (wParam = app window HWND) answered
+//                                   with the packed screen pixel x/y of that
+//                                   app's icon, or 0 if it isn't on the dock
+//
+// Selecting "Windows default" in the Dock's Minimize animation setting creates
+// the WinMac.Dock.UseDefaultMinimize.v1 event, which keeps the genie mod from
+// animating minimize/restore (its launch and close animations still use the
+// dock geometry). With "Genie" the event is not present.
+//
+// Everything here that touches XAML runs on the taskbar's thread.
+
+constexpr WCHAR kGenieDefaultEventName[] = L"Local\\WinMac.Dock.UseDefaultMinimize.v1";
+constexpr WCHAR kGenieEdgeProp[] = L"WinMac.Dock.GenieEdge.v2";
+constexpr WCHAR kGenieCenterProp[] = L"WinMac.Dock.GenieCenter.v2";
+constexpr WCHAR kGenieIconProp[] = L"WinMac.Dock.GenieIconPixels.v2";
+constexpr WCHAR kGenieLookupProp[] = L"WinMac.Dock.GenieLookup.v3";
+constexpr WCHAR kGenieMaterialProp[] = L"WinMac.Dock.GenieMaterial.v3";
+constexpr UINT_PTR kGenieSubclassId = 0x47454E31;  // "GEN1"
+
+std::atomic<bool> g_genieMinimize{true};  // Genie selected (vs. Windows default)
+std::atomic<HANDLE> g_genieDefaultEvent{nullptr};
+std::vector<HWND> g_genieSubclassed;
+
+// Creates or closes the event the genie mod looks for to leave minimize and
+// restore alone when Windows' own animation is selected.
+void GenieSetEnabled(bool enabled) {
+    g_genieMinimize = enabled;
+    if (enabled) {
+        if (HANDLE h = g_genieDefaultEvent.exchange(nullptr)) CloseHandle(h);
+    } else if (!g_genieDefaultEvent.load()) {
+        HANDLE h = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, kGenieDefaultEventName);
+        if (h) {
+            SetEvent(h);
+        } else {
+            h = CreateEventW(nullptr, TRUE, TRUE, kGenieDefaultEventName);
+        }
+        if (h) g_genieDefaultEvent.store(h);
+    }
+}
+
+DWORD GeniePackPoint(long x, long y) {
+    if (x < -32768 || x > 32767 || y < -32768 || y > 32767) return 0;
+    return (DWORD)(USHORT)(SHORT)x | ((DWORD)(USHORT)(SHORT)y << 16);
+}
+
+double GenieScaleFor(Plate const& p, HWND tb) {
+    if (auto panel = p.panel.get()) {
+        if (auto root = panel.XamlRoot()) {
+            double scale = root.RasterizationScale();
+            if (scale > 0) return scale;
+        }
+    }
+    UINT dpi = tb ? GetDpiForWindow(tb) : 96;
+    return dpi ? dpi / 96.0 : 1.0;
+}
+
+bool GenieWindowMatches(HWND w, HWND target) {
+    if (!w || !target || !IsWindow(w)) return false;
+    if (w == target) return true;
+    HWND wr = GetAncestor(w, GA_ROOTOWNER);
+    HWND tr = GetAncestor(target, GA_ROOTOWNER);
+    if (wr && tr && wr == tr) return true;
+    HWND wt = GetAncestor(w, GA_ROOT);
+    HWND tt = GetAncestor(target, GA_ROOT);
+    return wt && tt && wt == tt;
+}
+
+bool GenieTaskItemMatches(void* taskItem, HWND target) {
+    return taskItem && GenieWindowMatches(AppVolume::GetWindowFromTaskItem(taskItem), target);
+}
+
+// Finds the dock button of an app window: its own task, or one of the windows
+// in a grouped button. Falls back to the first button of the same process if
+// the task item's window differs (UWP hosts and the like).
+wux::UIElement GenieFindButton(HWND target) {
+    if (!target || !g_buttons || !AppVolume::Ready()) return nullptr;
+    DWORD targetPid = 0;
+    GetWindowThreadProcessId(target, &targetPid);
+    for (auto& b : *g_buttons) {
+        auto el = b.element.get();
+        if (!el || el.Visibility() != wux::Visibility::Visible) continue;
+        auto ui = el.as<wux::UIElement>();
+        bool matched = false;
+        if (auto udkItem = AppVolume::GetUdkTaskItem(ui)) {
+            matched = GenieTaskItemMatches(AppVolume::GetNativeTaskItem(udkItem.get()), target);
+        }
+        if (!matched) {
+            if (void* udkGroup = AppVolume::GetUdkTaskGroup(ui)) {
+                if (void* group = AppVolume::GetNativeTaskGroup(udkGroup)) {
+                    if (HDPA items = AppVolume::GetTaskItemsArray(group)) {
+                        const int count = DPA_GetPtrCount(items);
+                        for (int i = 0; i < count && !matched; i++) {
+                            matched = GenieTaskItemMatches(DPA_GetPtr(items, i), target);
+                        }
+                    }
+                }
+            }
+        }
+        if (matched) return ui;
+    }
+    if (targetPid) {
+        for (auto& b : *g_buttons) {
+            auto el = b.element.get();
+            if (!el || el.Visibility() != wux::Visibility::Visible) continue;
+            if (AppVolume::GetProcessIdFromButton(el.as<wux::UIElement>()) == targetPid) {
+                return el.as<wux::UIElement>();
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Screen pixel center of the icon `button` is drawn at on taskbar `tb`,
+// packed as WinMac Dock's GeniePoint, or 0 if it can't be determined.
+DWORD GenieButtonPoint(HWND tb, wux::UIElement button) {
+    auto fe = button.try_as<wux::FrameworkElement>();
+    if (!fe) return 0;
+    auto row = wuxm::VisualTreeHelper::GetParent(fe).try_as<wux::FrameworkElement>();
+    Plate* plate = GetRowPlate(row);
+    auto panel = plate ? plate->panel.get() : nullptr;
+    if (!plate || !panel) return 0;
+    RECT wr{};
+    if (!GetWindowRect(tb, &wr)) return 0;
+    const double scale = GenieScaleFor(*plate, tb);
+    auto origin = row.TransformToVisual(panel).TransformPoint({0, 0});
+    const float centerY = plate->top + g_dockHeight / 2;
+    float cx = 0, cy = centerY;
+    bool placed = false;
+    // If this is the row being magnified, aim where the icon is actually drawn
+    // (the composition scale/shift isn't in TransformToVisual).
+    if (g_rowParent.get() == row) {
+        for (auto& item : g_row) {
+            if (item.trash || item.element.get() != fe) continue;
+            cx = origin.X + item.center + item.shift;
+            cy = centerY + g_iconSize / 2 - item.scale * g_iconSize / 2;
+            placed = true;
+            break;
+        }
+    }
+    if (!placed) {
+        auto pt = fe.TransformToVisual(panel).TransformPoint(
+            {(float)fe.ActualWidth() / 2, (float)fe.ActualHeight() / 2});
+        cx = pt.X;
+        cy = centerY;  // icons are moved down onto the plate's center (MeasurePlate)
+    }
+    long sx = std::lround(wr.left + cx * scale);
+    long sy = std::lround(wr.top + cy * scale);
+    return GeniePackPoint(sx, sy);
+}
+
+// Handles WinMac.Dock.GenieLookup.v3, sent on the taskbar window's thread.
+DWORD GenieLookup(HWND tb, HWND target) {
+    if (!target || g_unloading || !g_plates) return 0;
+    try {
+        wux::UIElement button = GenieFindButton(target);
+        if (!button) return 0;
+        return GenieButtonPoint(tb, button);
+    } catch (...) {
+        Wh_Log(L"[genie] lookup failed: 0x%08X", winrt::to_hresult());
+        return 0;
+    }
+}
+
+// Handles WinMac.Dock.GenieReveal.v1: show the dock and keep it up for `hold`
+// ms (the length of the genie animation).
+void GenieReveal(ULONGLONG hold) {
+    if (g_unloading) return;
+    if (hold > 10000) hold = 10000;
+    ULONGLONG until = GetTickCount64() + hold + 100;
+    if (until > g_genieRevealUntil) g_genieRevealUntil = until;
+    if (g_autoHide) {
+        SetDockHidden(false);
+        g_needEdgeRelease = false;
+        g_leaveSince = g_edgeSince = 0;
+        g_pushAccum = 0;
+        StartFrames();
+    }
+}
+
+LRESULT CALLBACK GenieTaskbarProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                  UINT_PTR idSubclass, DWORD_PTR refData) {
+    if (!g_unloading && msg) {
+        static const UINT lookupMsg = RegisterWindowMessageW(L"WinMac.Dock.GenieLookup.v3");
+        static const UINT revealMsg = RegisterWindowMessageW(L"WinMac.Dock.GenieReveal.v1");
+        if (msg == lookupMsg) return (LRESULT)GenieLookup(hWnd, (HWND)wParam);
+        if (msg == revealMsg) {
+            try { GenieReveal((ULONGLONG)wParam); } catch (...) {}
+            return 0;
+        }
+    }
+    return DefSubclassProc(hWnd, msg, wParam, lParam);
+}
+
+void GenieEnsureSubclass(HWND tb) {
+    for (HWND h : g_genieSubclassed) {
+        if (h == tb) return;
+    }
+    if (SetWindowSubclass(tb, GenieTaskbarProc, kGenieSubclassId, 0)) {
+        g_genieSubclassed.push_back(tb);
+    }
+}
+
+// Publishes the protocol properties on every taskbar window, from the dock's
+// actual resting geometry (not the taskbar window's size). Called on the XAML
+// thread whenever the plates were measured or moved.
+void GeniePublishProps() {
+    if (g_unloading || !g_plates) return;
+    ForEachTaskbarWindow([](HWND tb) {
+        GenieEnsureSubclass(tb);
+        RECT wr{};
+        if (!GetWindowRect(tb, &wr)) return;
+        const int winW = wr.right - wr.left;
+        Plate* plate = nullptr;
+        double scale = 1.0;
+        for (auto& p : *g_plates) {
+            auto panel = p.panel.get();
+            if (!panel || !p.root || p.root.Visibility() != wux::Visibility::Visible) continue;
+            double sc = GenieScaleFor(p, tb);
+            if (std::fabs(panel.ActualWidth() * sc - winW) > 3) continue;  // another taskbar
+            plate = &p;
+            scale = sc;
+            break;
+        }
+        if (!plate || plate->baseWidth <= 0 || scale <= 0) return;
+        long cx = std::lround(wr.left + (plate->baseLeft + plate->baseWidth / 2.0) * scale);
+        long cy = std::lround(wr.top + (plate->top + g_dockHeight / 2.0) * scale);
+        DWORD center = GeniePackPoint(cx, cy);
+        if (center) SetPropW(tb, kGenieCenterProp, (HANDLE)(ULONG_PTR)center);
+        int iconPx = std::clamp((int)std::lround(g_iconSize * scale), 1, 256);
+        SetPropW(tb, kGenieIconProp, (HANDLE)(ULONG_PTR)iconPx);
+        SetPropW(tb, kGenieEdgeProp, (HANDLE)1);  // bottom
+        SetPropW(tb, kGenieLookupProp, (HANDLE)1);
+        // The taskbar window is opaque where the dock is drawn; the genie is
+        // inserted right behind it, so it comes out from behind the dock.
+        SetPropW(tb, kGenieMaterialProp, (HANDLE)tb);
+    });
+}
+
+// Removes the subclass and protocol properties on unload.
+void GenieCleanup() {
+    g_genieRevealUntil = 0;
+    for (HWND tb : g_genieSubclassed) {
+        if (!IsWindow(tb)) continue;
+        RemoveWindowSubclass(tb, GenieTaskbarProc, kGenieSubclassId);
+        RemovePropW(tb, kGenieEdgeProp);
+        RemovePropW(tb, kGenieCenterProp);
+        RemovePropW(tb, kGenieIconProp);
+        RemovePropW(tb, kGenieLookupProp);
+        RemovePropW(tb, kGenieMaterialProp);
+    }
+    g_genieSubclassed.clear();
+    if (HANDLE h = g_genieDefaultEvent.exchange(nullptr)) CloseHandle(h);
+}
+
 // ---- Installing the hooks ----
 
 bool HookTaskbarDllSymbols() {
@@ -11119,6 +14243,7 @@ void LoadSettings() {
     g_dockTheme = wcscmp(color, L"dark") == 0 ? 1 : wcscmp(color, L"light") == 0 ? 2 : 0;
     g_dockTint = std::clamp(Wh_GetIntSetting(L"dock.tint"), 0, 100);
     g_dockBlur = std::clamp(Wh_GetIntSetting(L"dock.blur"), 0, 100);
+    g_dockGoldenGate = Wh_GetIntSetting(L"dock.goldenGate") != 0;
     // Amount 0-100 -> the icon grows to 1.0x-2.0x.
     g_scale = 1.0f + std::clamp(Wh_GetIntSetting(L"magnification.amount"), 0, 100) / 100.0f;
     g_magnificationRange = std::clamp(Wh_GetIntSetting(L"magnification.range"), 0, 100);
@@ -11132,6 +14257,10 @@ void LoadSettings() {
     g_thumbnailsOnDock = Wh_GetIntSetting(L"behavior.thumbnailsOnDock");
     g_hideThumbnails = Wh_GetIntSetting(L"behavior.hideThumbnailsV2");
     g_thumbnailAdjust = std::clamp(Wh_GetIntSetting(L"behavior.thumbnailAdjust"), -100, 100);
+    {
+        auto anim = WindhawkUtils::StringSetting::make(L"behavior.minimizeAnimation");
+        GenieSetEnabled(wcscmp(anim, L"default") != 0);
+    }
     if (!g_autoHide) g_dockHidden = false;
     g_appsDivider = Wh_GetIntSetting(L"items.appsDivider");
     g_showTrash = Wh_GetIntSetting(L"items.recycleBin");
@@ -11151,6 +14280,7 @@ void LoadSettings() {
     g_lpCloseOnLaunch = Wh_GetIntSetting(L"launchpad.closeOnLaunch");
     g_lpCloseOnClickOutside = Wh_GetIntSetting(L"launchpad.closeOnClickOutside");
     g_lpAllApps = Wh_GetIntSetting(L"launchpad.allApps");
+    g_lpAutoIcons = Wh_GetIntSetting(L"launchpad.autoIcons");
     {
         auto hotkey = WindhawkUtils::StringSetting::make(L"launchpad.hotkey");
         g_lpHotkey = wcscmp(hotkey, L"f4") == 0 ? 1
@@ -11322,6 +14452,7 @@ void Wh_ModSettingsChanged() {
                     try { ApplyIconSize(el); } catch (...) {}
                 }
             }
+            Launchpad::ReapplyDockIcons();
             g_row.clear();  // rebuilt with the new spacing on next hover
             g_rowParent = nullptr;
             MarkPlatesDirty();

@@ -359,6 +359,7 @@ los 12 minutos.
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Composition.Desktop.h>
+#include <winrt/Windows.Graphics.Effects.h>
 #include <winrt/Windows.UI.Composition.h>
 
 #include <algorithm>
@@ -9117,6 +9118,109 @@ HICON MakeMarkIcon(int size) {
 // per frame only the box moves. Needs Windows' transparency effects (off, or
 // with the energy saver, the bar stays solid).
 
+// The WACOS / macOS 26 liquid-glass vibrancy (the same recipe as the dock's
+// plate): the backdrop a little more saturated (1.65x). Composition takes
+// effects as Direct2D effect descriptions, normally built with Win2D; this
+// describes the one effect, the same way.
+enum GLASS_EFFECT_PROPERTY_MAPPING : int {
+    GLASS_EFFECT_PROPERTY_MAPPING_UNKNOWN = 0,
+    GLASS_EFFECT_PROPERTY_MAPPING_DIRECT = 1,
+};
+
+MIDL_INTERFACE("2FC57384-A068-44D7-A331-30982FCF7177")
+IGlassGraphicsEffectD2D1Interop : public IUnknown {
+   public:
+    virtual HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(
+        LPCWSTR name, UINT* index, GLASS_EFFECT_PROPERTY_MAPPING* mapping) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProperty(UINT index, void** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSource(UINT index, void** source) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) = 0;
+};
+__CRT_UUID_DECL(IGlassGraphicsEffectD2D1Interop, 0x2fc57384, 0xa068, 0x44d7, 0xa3, 0x31, 0x30,
+                0x98, 0x2f, 0xcf, 0x71, 0x77)
+
+// CLSID_D2D1Saturation
+constexpr GUID kGlassSaturationId = {
+    0x5cb2d9cf, 0x327d, 0x4b93, {0x8a, 0xaf, 0x8c, 0xe2, 0xab, 0x8c, 0x5b, 0x52}};
+
+class GlassSaturationEffect
+    : public winrt::implements<GlassSaturationEffect,
+                               winrt::Windows::Graphics::Effects::IGraphicsEffect,
+                               winrt::Windows::Graphics::Effects::IGraphicsEffectSource,
+                               IGlassGraphicsEffectD2D1Interop> {
+   public:
+    GlassSaturationEffect(
+        float saturation,
+        winrt::Windows::Graphics::Effects::IGraphicsEffectSource const& source)
+        : m_saturation(saturation), m_source(source) {}
+
+    winrt::hstring Name() { return m_name; }
+    void Name(winrt::hstring const& name) { m_name = name; }
+
+    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) override {
+        *id = kGlassSaturationId;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(
+        LPCWSTR name, UINT* index, GLASS_EFFECT_PROPERTY_MAPPING* mapping) override {
+        if (_wcsicmp(name, L"Saturation") != 0) return E_INVALIDARG;
+        *index = 0;
+        *mapping = GLASS_EFFECT_PROPERTY_MAPPING_DIRECT;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) override {
+        *count = 1;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetProperty(UINT index, void** value) override {
+        if (index != 0) return E_INVALIDARG;
+        try {
+            *value = winrt::detach_abi(
+                winrt::Windows::Foundation::PropertyValue::CreateSingle(m_saturation));
+            return S_OK;
+        } catch (...) {
+            return winrt::to_hresult();
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetSource(UINT index, void** source) override {
+        if (index != 0) return E_INVALIDARG;
+        winrt::copy_to_abi(m_source, *source);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) override {
+        *count = 1;
+        return S_OK;
+    }
+
+   private:
+    float m_saturation;
+    winrt::Windows::Graphics::Effects::IGraphicsEffectSource m_source;
+    winrt::hstring m_name;
+};
+
+// Windows' host backdrop (the blur of what's behind the bar) through the
+// saturation effect. Falls back to the plain host backdrop brush when the
+// effect isn't available, so the bar keeps its glass.
+winrt::Windows::UI::Composition::CompositionBrush MakeGlassFrostBrush(
+    winrt::Windows::UI::Composition::Compositor const& compositor) {
+    namespace Composition = winrt::Windows::UI::Composition;
+    constexpr float kGlassSaturation = 1.65f;  // WACOS liquid glass
+    try {
+        auto source = Composition::CompositionEffectSourceParameter(L"Backdrop");
+        auto effect = winrt::make<GlassSaturationEffect>(kGlassSaturation, source);
+        auto brush = compositor.CreateEffectFactory(effect).CreateBrush();
+        brush.SetSourceParameter(L"Backdrop", compositor.CreateHostBackdropBrush());
+        return brush;
+    } catch (winrt::hresult_error const& e) {
+        Log(L"Glass saturation unavailable: %08X", (unsigned)e.code());
+    } catch (...) {
+        Log(L"Glass saturation unavailable");
+    }
+    return compositor.CreateHostBackdropBrush();
+}
+
 const WCHAR kGlassClass[] = L"AIVoiceTypingGlass_" WH_MOD_ID;
 
 bool GlassAvailable() {
@@ -9220,7 +9324,7 @@ bool Glass::Ensure() {
     root.RelativeSizeAdjustment({1, 1});
     m_target.Root(root);
     m_visual = m_compositor.CreateSpriteVisual();
-    m_visual.Brush(m_compositor.CreateHostBackdropBrush());
+    m_visual.Brush(MakeGlassFrostBrush(m_compositor));
     m_shape = m_compositor.CreateRoundedRectangleGeometry();
     m_visual.Clip(m_compositor.CreateGeometricClip(m_shape));
     root.Children().InsertAtTop(m_visual);

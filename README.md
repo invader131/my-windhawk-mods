@@ -31,7 +31,7 @@ Layout: one folder per category, one folder per mod inside it, and the source fi
 | Mod | Version | Description |
 |---|---|---|
 | [Arke-style File Dialog](./appearance/arke-file-dialog/) | 1.0.0 | Replaces the Windows Open and Save As dialogs with an Arke-styled file panel: sheet layout, Favorites/Pinned sidebar, multi-select, New Folder and a Replace prompt. |
-| [MacOS Style Dock - Fork + Launchpad](./appearance/macos-style-dock-fork/) | 1.7 | Turns the Windows 11 taskbar into a macOS-style dock with magnifying icons, and Start into the macOS Launchpad. Icon-layout and running-indicator fixes live in [macos-dock-fix](./appearance/macos-style-dock-fork/macos-dock-fix/). |
+| [MacOS Style Dock - Fork + Launchpad](./appearance/macos-style-dock-fork/) | 1.7 | Turns the Windows 11 taskbar into a macOS-style dock with magnifying icons, and Start into the macOS Launchpad. Icon-layout and running-indicator fixes live in [macos-dock-fix](./appearance/macos-style-dock-fork/macos-dock-fix/). The fork also matches the macOS 26 liquid-glass plate and downloads the WACOS macOS icon pack for dock icons and Launchpad. |
 | [Now Playing... - Fork](./appearance/now-playing-windhawk-fork/) | 1.0.0 | Now-playing bar that drops down from the top edge of the screen on hover. |
 | [Resource Redirect](./appearance/icon-resource-redirect/) | 1.4 | Loads alternative files for system resources (e.g. icons in `imageres.dll`) so themes need no patched system files. |
 | [Top Menu Bar](./appearance/top-menubar/) | 0.41.0 | macOS-style menu bar with status items; per-app hooks detach native Win32 menu bars. |
@@ -40,7 +40,7 @@ Layout: one folder per category, one folder per mod inside it, and the source fi
 
 | Mod | Version | Description |
 |---|---|---|
-| [AI Voice Typing (relay)](./input/ai-voice-typing-relay/) | 1.0.0 | Fork of AI Voice Typing that adds an optional relay URL (e.g. a Cloudflare Worker): press a shortcut, speak, and AI-cleaned text is typed at the cursor in any app. The Worker, installer and patch live in [relay/](./input/ai-voice-typing-relay/relay/). |
+| [AI Voice Typing (relay)](./input/ai-voice-typing-relay/) | 1.0.0 | Fork of AI Voice Typing that adds an optional relay URL (e.g. a Cloudflare Worker): press a shortcut, speak, and AI-cleaned text is typed at the cursor in any app. The Worker, installer and patch live in [relay/](./input/ai-voice-typing-relay/relay/). The dictation overlay uses the same saturated liquid-glass recipe as the dock. |
 | [Copilot Key -> Zed](./input/copilot-key-vscode/) | 2.0 | Remaps the Copilot key (`Win+Shift+F23`) to launch Zed. |
 | [Language Cursor](./input/language-cursor/) | 1.0.0 | Shows the current keyboard layout as a small badge next to the mouse pointer; switching layouts with `Ctrl+Shift+1/2/3` or Caps Lock triggers it too. |
 | [Pointer Afterimage Motion Blur - Fork](./input/pointer-afterimage-motion-blur-fork/) | 1.2 | Real motion blur for the mouse pointer, built from fading afterimages of the actual cursor. |
