@@ -56,16 +56,16 @@ Island & Dock", which replaces the taskbar with a separate dock window.)
 - **Over your windows.** Maximized windows reach down to the top of the
   dock, and magnified icons rise over them. Windows still keeps the dock's
   own strip of the screen free.
-- **Auto-hide (optional).** The dock slides off the bottom of the screen when
-  the pointer leaves it, while a window is maximized on that screen (any
-  window, not just the one you're using; minimized ones don't count). With no
-  maximized window the dock stays put. To bring it back, push the pointer
-  down against the bottom edge of the screen: it appears once you've pushed
-  far enough, not just from resting there (Push to show). On a touchpad,
-  which doesn't report movement past the edge, resting on the edge for a
-  moment is used instead. Works side by side with the "Top Menu Bar" mod's
-  push to show: the two share the mouse's raw input, so each one needs its own
-  push on its own edge.
+- **Auto-hide (optional), WACOS engine.** The dock slips off the bottom of
+  the screen on a critically damped spring as soon as the pointer leaves the
+  bottom edge (it is "near" within 1 px of the edge, or, with the dock more
+  than half out, within the dock's height plus 30). Touch the bottom edge
+  with the pointer and it springs back up; a thin bar is left at the edge
+  while it's away. With "Only when a window covers the dock" on (smart
+  mode), it hides only while the front app window, or a dialog of that app,
+  covers the dock's footprint, and stays out otherwise. Works alongside the
+  "Top Menu Bar" mod: the two still share the mouse's raw input block, the
+  dock just no longer needs it.
 - **Only Start before the divider.** Start comes first, then a divider, then
   your apps. File Explorer, Task View, Search, Widgets and any other system
   button are always hidden, whether pinned or open, and stay hidden if
@@ -139,7 +139,8 @@ Folders can't be put inside other folders.
   and the tray.
 - **Dock Items:** the divider after File Explorer, the Recycle Bin, and whether
   the system tray (clock and notification icons) is shown at all.
-- **Behavior:** auto-hide the dock, and how hard to push to show it.
+- **Behavior:** auto-hide the dock, and whether it hides only when a window
+  covers it (smart mode).
 
 ## Volume
 
@@ -233,10 +234,10 @@ his "Taskbar auto-hide when maximized" mod (all GPL-3.0).
 - behavior:
   - autoHide: false
     $name: Auto-hide
-    $description: Hide the dock when the pointer leaves it. Push the pointer against the bottom edge of the screen to show it again.
+    $description: Hide the dock when the pointer leaves it (WACOS slip: a critically damped spring, with a thin bar left at the screen edge). Touch the bottom edge of the screen with the pointer to show it again.
   - onlyWhenMaximized: true
-    $name: Only when a window is maximized
-    $description: Auto-hide only while a window is maximized on the dock's screen. Off hides the dock whenever the pointer leaves it.
+    $name: Only when a window covers the dock
+    $description: Smart auto-hide (WACOS "ocultar=inteligente"): hide the dock only while the front window, or a dialog of its app, covers the dock's area; show it again when nothing does. Off hides the dock whenever the pointer leaves it.
   - hideNames: true
     $name: Hide icon names
     $description: Don't show the name tooltip when the pointer rests on an icon.
@@ -249,9 +250,6 @@ his "Taskbar auto-hide when maximized" mod (all GPL-3.0).
   - thumbnailAdjust: 0
     $name: Thumbnail position adjust (px, -100 to 100)
     $description: Fine-tune the thumbnails' height. Positive moves them down, negative up. (Default = 0)
-  - pushDistance: 150
-    $name: Push to show (0-1000)
-    $description: How far you must keep pushing the mouse down against the bottom edge of the screen before the dock appears, in mouse movement units. Resting on the edge does nothing. 0 shows it as soon as the pointer touches the edge. Touchpads can't report this, so there the pointer must rest on the edge for a moment instead. (Default = 150)
   - clickAnimation: true
     $name: Click animations
     $description: The Launchpad and Recycle Bin icons dip when pressed, and icons in Launchpad dip when pressed.
@@ -441,7 +439,6 @@ bool g_showTrash = true;
 bool g_appsDivider = true;
 bool g_magnifyOverWindows = true;
 bool g_autoHide = false;
-int g_pushDistance = 150;
 bool g_hideNames = true;
 bool g_thumbnailsOnDock = true;
 bool g_hideThumbnails = true;
@@ -486,6 +483,8 @@ float g_dockBottomGap = 7.0f;
 int g_taskbarHeight = 85;      // 0 = leave the taskbar at its normal height
 float g_iconLoadSize = 63;     // resolution icons are loaded at; 0 = Windows' own
 float g_dividerSpace = 14.0f;  // room for a divider
+float g_dividerHeight = 36.0f; // height of the divider line
+float g_windowIconSize = 31.0f;  // art size of Windows' own icons (80% of the tile)
 float g_trashSlot = 48.0f;     // room for the Recycle Bin itself
 float g_trashSpace = 62.0f;    // room reserved after the last icon: divider + Recycle Bin
 
@@ -494,12 +493,13 @@ constexpr float kStockButtonWidth = 44;   // Windows 11 taskbar button width
 constexpr int kMinTaskbarHeight = 40;     // keeps the clock from being squashed
 constexpr float kButtonIconPadding = 8;   // a button is at least its icon + this wide
 
-// Fixed tuning, found by testing. Given for the stock 24px icon and scales
-// with the dock.
-constexpr float kIconSpacing = 4;         // on the old 0-10 scale: gap = icon / 3
-// Windows' Recycle Bin icon has empty space around it (app icons fill their
-// square), so it's drawn this much bigger, in the same slot.
-constexpr float kTrashIconScale = 1.15f;
+// Windows' own icons fill their square, while the macOS pack icons carry their
+// own margin, so the Windows ones are drawn at 80% of the tile and the pack
+// ones fill it (WACOS dock.rs art_win() / art_pack()).
+constexpr float kWinIconArt = 0.80f;
+// The Recycle Bin is a Windows icon with empty space around it; drawn at the
+// tile size its glyph matches the macOS icons beside it.
+constexpr float kTrashIconScale = 1.0f;
 
 void ComputeSizes() {
     // Exponential, so every step of the slider feels the same:
@@ -507,28 +507,32 @@ void ComputeSizes() {
     float icon = std::round(kStockIconSize * std::exp2((g_dockSize - 20) / 50.0f));
     g_iconSize = icon;
 
-    // Ratios that give the original look (40px dock, 12px corners, 4px gap)
-    // at the stock 24px icon.
-    g_dockHeight = std::round(icon * 5 / 3);
-    // Space between the outermost icons and the dock's ends: 15px at the
-    // default 39px icon (Size 55).
-    g_dockSidePadding = std::round(icon * 0.385f);
-    g_dockRadius = std::round(g_dockHeight * 0.3f);
-    g_dockBottomGap = std::round(icon / 6);
+    // WACOS's Tahoe dock (dock.rs): the plate is the tile plus 0.156 above and
+    // 0.148 below, 0.125 to each side, its corners 0.40 of the tile, and it
+    // sits 0.10 above the screen edge. The icons stay centered in the plate,
+    // which gives the same padding above and below.
+    g_dockHeight = std::round(icon * (1.0f + 0.156f + 0.148f));
+    g_dockSidePadding = std::round(icon * 0.125f);
+    g_dockRadius = std::round(icon * 0.40f);
+    g_dockBottomGap = std::round(icon * 0.10f);
     // Range 0-100: icons grow up to 1-6 icons from the pointer.
     g_radius = icon * (1 + g_magnificationRange / 20.0f);
 
     // Buttons stay at the stock width unless the icon needs more room.
-    // Visible gap between icons, scaled with the icons. The margins make
-    // every button take up exactly icon + gap.
+    // The slot is 1.0625 tiles (WACOS), so the gap between the icons is 1/16
+    // of a tile; the margins make every button take up exactly icon + gap.
     g_buttonWidth = std::max(kStockButtonWidth, icon + kButtonIconPadding);
-    float gap = kIconSpacing * icon / 12;
+    float gap = icon * 0.0625f;
     g_buttonMargin = (icon + gap - g_buttonWidth) / 2;
 
-    // After the divider's space, the Recycle Bin takes up a little less than
-    // a button (icon + gap), since it's drawn bigger than an icon.
-    g_dividerSpace = std::round(icon * 0.35f);
-    g_trashSlot = std::round(icon + gap - icon * 0.1f);
+    g_windowIconSize = std::round(icon * kWinIconArt);
+
+    // Separators: a 1px line 0.93 of a tile tall, centered in a 0.484-tile slot.
+    g_dividerSpace = std::round(icon * 0.484f);
+    g_dividerHeight = std::round(icon * 0.93f);
+
+    // The Recycle Bin takes one slot, like any other icon.
+    g_trashSlot = std::round(icon * 1.0625f);
     g_trashSpace = g_dividerSpace + g_trashSlot;
 
     // Icons are loaded at the largest size they're ever shown at: fully
@@ -656,18 +660,20 @@ HWND EnsureModWindow() {
 // ---------------------------------------------------------------------------
 // Shared raw mouse input
 // ---------------------------------------------------------------------------
-// "Push to show" needs the mouse's raw movement, because the pointer stops at
-// the edge of the screen. Windows allows only ONE raw-input registration for
-// the mouse per process, and this mod shares explorer.exe with the other half
-// of the pair ("MacOS Style Dock" and "Top Menu Bar"): registering again
+// "Top Menu Bar"'s push-to-show needs the mouse's raw movement, because the
+// pointer stops at the edge of the screen. Windows allows only ONE raw-input
+// registration for the mouse per process, and that mod shares explorer.exe
+// with this one ("MacOS Style Dock" and "Top Menu Bar"): registering again
 // silently replaces the other mod's registration, and removing it removes both.
-// That made the two mods break each other's push to show.
 //
 // So they share it. Whoever registers first receives WM_INPUT and passes the
 // movement on to the other mod's window, which asks for it through a "want"
 // flag in a small block of shared memory. A mod never takes over a
 // registration the other one is using, and never removes it while the other
-// still needs it. Each mod still works on its own when the other isn't loaded.
+// still needs it. This mod has no push to show any more (WACOS auto-hide only
+// looks at the pointer's position), so it never asks for the movement itself:
+// it just keeps a registration it may still hold for the bar alive while the
+// bar wants it, and lets go when nobody does.
 namespace SharedRaw {
 
 constexpr int kDock = 0, kBar = 1;
@@ -744,7 +750,7 @@ void Acquire(HWND self) {
     if (owner && IsWindow(owner) && (owner == self || owner == PeerWindow())) return;
     RAWINPUTDEVICE rid{0x01, 0x02, RIDEV_INPUTSINK, self};  // also while another window has focus
     if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
-        Wh_Log(L"Raw mouse input failed (%u); push to show falls back to resting", GetLastError());
+        Wh_Log(L"Raw mouse input failed (%u)", GetLastError());
     }
 }
 
@@ -971,6 +977,114 @@ float g_lpHideElapsed = 0.0f;
 float g_lpHideDuration = 0.0f;
 bool g_hiddenFull = false;     // completely hidden: the window catches nothing
 void ApplyHideOffset();
+
+// Critically damped spring for the auto-hide reveal (WACOS dock.rs
+// reveal_spring = Spring::at(1.0, 19.0), anim.rs Spring::step): it starts and
+// ends without a jolt, and keeps its velocity when the pointer turns around
+// mid-way, so the dock reverses smoothly instead of starting over.
+// Windows' "Show animations in Windows" switch (WACOS anim.rs reduce_motion:
+// the dock then appears and disappears without sliding).
+bool SystemAnimationsOn() {
+    static BOOL on = TRUE;
+    static ULONGLONG checked = 0;
+    ULONGLONG now = GetTickCount64();
+    if (!checked || now - checked >= 1000) {
+        checked = now;
+        on = TRUE;
+        SystemParametersInfoW(0x1042 /*SPI_GETCLIENTAREAANIMATION*/, 0, &on, 0);
+    }
+    return on != FALSE;
+}
+
+struct Spring {
+    float value = 1.0f;     // 1 = shown (WACOS reveal), 0 = hidden
+    float velocity = 0.0f;
+    float target = 1.0f;
+    float omega = 19.0f;
+    void snap(float v) {
+        value = target = v;
+        velocity = 0.0f;
+    }
+    bool settled() const { return value == target && velocity == 0.0f; }
+    float step(float dt) {
+        if (!std::isfinite(target)) {
+            snap(0.0f);
+            return 0.0f;
+        }
+        if (!SystemAnimationsOn() || !std::isfinite(dt) || dt <= 0.0f ||
+            !std::isfinite(value) || !std::isfinite(velocity) || !(omega > 0.0f)) {
+            // reduce_motion() snaps straight to the target (anim.rs Spring::step).
+            value = target;
+            velocity = 0.0f;
+            return value;
+        }
+        dt = std::min(dt, 0.1f);
+        float distance = value - target;
+        float c = velocity + omega * distance;
+        float decay = std::exp(-omega * dt);
+        float next = (distance + c * dt) * decay;
+        velocity = (c - omega * (distance + c * dt)) * decay;
+        value = target + next;
+        if (!std::isfinite(value) || !std::isfinite(velocity)) {
+            value = target;
+            velocity = 0.0f;
+        } else if (std::fabs(next) < 0.001f && std::fabs(velocity) < 0.01f) {
+            value = target;
+            velocity = 0.0f;
+        }
+        return value;
+    }
+};
+Spring g_revealSpring;
+
+// WACOS anim.rs bezier(): cubic-bezier through (x1,y1),(x2,y2); y at x = t.
+float BezierEase(float t, float x1, float y1, float x2, float y2) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    auto bx = [=](float u) {
+        float v = 1.0f - u;
+        return 3.0f * v * v * u * x1 + 3.0f * v * u * u * x2 + u * u * u;
+    };
+    auto by = [=](float u) {
+        float v = 1.0f - u;
+        return 3.0f * v * v * u * y1 + 3.0f * v * u * u * y2 + u * u * u;
+    };
+    auto dx = [=](float u) {
+        float v = 1.0f - u;
+        return 3.0f * v * v * x1 + 6.0f * v * u * (x2 - x1) + 3.0f * u * u * (1.0f - x2);
+    };
+    float u = t;
+    for (int i = 0; i < 6; i++) {
+        float e = bx(u) - t, d = dx(u);
+        if (std::fabs(e) < 1e-4f || std::fabs(d) < 1e-6f) break;
+        u -= e / d;
+    }
+    if (!(u >= 0.0f && u <= 1.0f) || std::fabs(bx(u) - t) > 1e-3f) {
+        float lo = 0.0f, hi = 1.0f;
+        u = t;
+        for (int i = 0; i < 30; i++) {
+            float x = bx(u);
+            if (std::fabs(x - t) < 1e-5f) break;
+            if (x < t) lo = u;
+            else hi = u;
+            u = (lo + hi) / 2.0f;
+        }
+    }
+    return by(u);
+}
+
+// WACOS anim.rs ease_in_out: cubic-bezier(0.42, 0, 0.58, 1).
+float EaseInOut(float t) {
+    return BezierEase(t, 0.42f, 0.0f, 0.58f, 1.0f);
+}
+
+// How far the dock slides down to hide: WACOS dock.rs hide = (1 -
+// ease_in_out(reveal)) * (tile + pads + margin + 2), which in the dock's own
+// terms is the plate, the gap under it and 2, in layout (DIP) units.
+float HideOffsetY() {
+    float reveal = std::clamp(1.0f - g_hideProgress, 0.0f, 1.0f);
+    return (1.0f - EaseInOut(reveal)) * (g_dockHeight + g_dockBottomGap + 2.0f);
+}
 void GlassTick();
 float g_pointerX = 0;
 
@@ -1118,10 +1232,13 @@ struct IconImage {
 
 [[clang::no_destroy]] std::optional<std::list<IconImage>> g_iconImages{std::in_place};
 
+float TileArtSize(wux::FrameworkElement const& el);
+
 void ApplyIconSize(wux::FrameworkElement const& el) {
+    float size = TileArtSize(el);
     // Width() is NaN when unset, and NaN != anything, so this also covers it.
-    if (el.Width() != g_iconSize) el.Width(g_iconSize);
-    if (el.Height() != g_iconSize) el.Height(g_iconSize);
+    if (el.Width() != size) el.Width(size);
+    if (el.Height() != size) el.Height(size);
 }
 
 void TrackIconImage(wux::FrameworkElement const& el) {
@@ -1518,6 +1635,13 @@ struct Plate {
     wuxc::Border appsDivider{nullptr};
     winrt::weak_ref<wux::FrameworkElement> beforeAppsDivider;
     float appsDividerShift = 0;  // last applied, for magnification
+    // The thin bar at the screen edge while the dock is hidden (WACOS
+    // dock.rs barra_oculta). A child of the panel like the plate, drawn behind
+    // it; see UpdateHideBar.
+    wuxc::Border hideBar{nullptr};
+    float hideBarLeft = -1, hideBarTop = -1, hideBarWidth = -1;
+    float hideBarTy = -1;
+    int hideBarFillA = -1, hideBarLineA = -1;
 };
 
 [[clang::no_destroy]] std::optional<std::list<Plate>> g_plates{std::in_place};
@@ -1784,7 +1908,9 @@ void ApplyPlateLook(Plate& p) {
     // macOS 26 Tahoe dock glass tint (WACOS dock.rs glass_tint): neutral grey,
     // darker in dark mode and lighter in light mode.
     Color tint = light ? Color{alpha, 143, 143, 145} : Color{alpha, 71, 71, 74};
-    Color line = light ? Color{70, 0, 0, 0} : Color{90, 255, 255, 255};
+    // WACOS dock.rs separator: black at 18% in the light theme, white at 22%
+    // in the dark one.
+    Color line = light ? Color{46, 0, 0, 0} : Color{56, 255, 255, 255};
     for (auto& divider : {p.divider, p.appsDivider}) {
         if (divider) divider.Background(wuxm::SolidColorBrush(line));
     }
@@ -1827,6 +1953,62 @@ void ApplyPlateLook(Plate& p) {
     RefreshPlateBlur(p);
 }
 
+// The thin bar at the screen edge while the dock is hidden (WACOS dock.rs
+// barra_oculta): a third of the taskbar wide (at least 80), 5 tall, 4 above
+// the bottom, light grey with a faint dark outline. It fades out as the dock
+// comes back. The taskbar's whole content slides down while the dock hides, so
+// the bar gets the opposite translation to stay at the edge.
+void UpdateHideBar(Plate& p) {
+    auto bar = p.hideBar;
+    auto panel = p.panel.get();
+    if (!bar || !panel) return;
+    // WACOS dock.rs barra_rect: shown while reveal <= 0.98 (hide progress >= 0.02).
+    bool show = g_autoHide && !g_launchpadOpen && g_hideProgress > 0.02f;
+    auto vis = bar.Visibility();
+    if (!show) {
+        if (vis != wux::Visibility::Collapsed) bar.Visibility(wux::Visibility::Collapsed);
+        return;
+    }
+    float pw = (float)panel.ActualWidth(), ph = (float)panel.ActualHeight();
+    if (!(pw > 0) || !(ph > 0)) return;
+    // WACOS dock.rs barra_rect: "1/3 da tela, centrada, a 4 pt da borda" - a
+    // third of the strip's length (axis_len() is the monitor's width, which
+    // the taskbar's panel spans), at least 80, centered, 4 above the bottom.
+    float width = std::max(pw / 3.0f, 80.0f);
+    float x = (pw - width) / 2.0f;
+    float y = ph - 4.0f - 5.0f;
+    if (std::fabs(x - p.hideBarLeft) > 0.25f || std::fabs(y - p.hideBarTop) > 0.25f ||
+        std::fabs(width - p.hideBarWidth) > 0.25f) {
+        p.hideBarLeft = x;
+        p.hideBarTop = y;
+        p.hideBarWidth = width;
+        bar.Width(width);
+        bar.Height(5);
+        bar.Margin({x, y, 0, 0});
+    }
+    float ty = HideOffsetY();  // the taskbar content's slide, undone
+    try {
+        auto visual = wuxh::ElementCompositionPreview::GetElementVisual(bar);
+        wuxh::ElementCompositionPreview::SetIsTranslationEnabled(bar, true);
+        if (std::fabs(ty - p.hideBarTy) > 0.01f) {
+            p.hideBarTy = ty;
+            visual.Properties().InsertVector3(L"Translation", {0, -ty, 0});
+        }
+    } catch (...) {}
+    float a = std::clamp(g_hideProgress, 0.0f, 1.0f);
+    int fillA = (int)std::lround(0.55f * a * 255);
+    int lineA = (int)std::lround(0.12f * a * 255);
+    if (fillA != p.hideBarFillA || lineA != p.hideBarLineA) {
+        p.hideBarFillA = fillA;
+        p.hideBarLineA = lineA;
+        using winrt::Windows::UI::Color;
+        bar.Background(wuxm::SolidColorBrush(Color{(uint8_t)fillA, 219, 219, 224}));
+        bar.BorderBrush(wuxm::SolidColorBrush(Color{(uint8_t)lineA, 0, 0, 0}));
+        bar.BorderThickness({0.5, 0.5, 0.5, 0.5});
+    }
+    if (vis != wux::Visibility::Visible) bar.Visibility(wux::Visibility::Visible);
+}
+
 void StartTrash();
 void UpdateTrashIcons();
 void HookUpTrash(Plate& p);
@@ -1850,7 +2032,7 @@ wuxc::Border AddDivider(wuxc::Panel const& panel, wux::UIElement const& row) {
     PlaceInPanel(panel, divider);
     divider.IsHitTestVisible(false);
     divider.Width(1);
-    divider.Height(g_iconSize);
+    divider.Height(g_dividerHeight);
     uint32_t index = 0;
     if (!panel.Children().IndexOf(row, index)) return nullptr;
     panel.Children().InsertAt(index + 1, divider);
@@ -1915,11 +2097,19 @@ void EnsurePlate(wux::FrameworkElement const& button) {
         el.UseLayoutRounding(false);
     }
 
+    // The thin bar at the screen edge while the dock is hidden: behind the
+    // plate, which slides over it as the dock goes down.
+    wuxc::Border hideBar;
+    PlaceInPanel(panel, hideBar);
+    hideBar.IsHitTestVisible(false);
+    hideBar.CornerRadius({2.5, 2.5, 2.5, 2.5});
+
     // Insert it right before the icon row: drawn above whatever comes earlier
     // (the taskbar background), below the icons.
     uint32_t index = 0;
     if (!panel.Children().IndexOf(row, index)) index = 0;
-    panel.Children().InsertAt(index, root);
+    panel.Children().InsertAt(index, hideBar);
+    panel.Children().InsertAt(index + 1, root);
 
     auto& p = g_plates->emplace_back();
     p.row = winrt::make_weak(row.as<wux::UIElement>());
@@ -1928,6 +2118,7 @@ void EnsurePlate(wux::FrameworkElement const& button) {
     p.blurHost = blurHost;
     p.tint = tint;
     p.glass = glass;
+    p.hideBar = hideBar;
 
     auto onSize = [](wf::IInspectable const&, wux::SizeChangedEventArgs const&) {
         MarkPlatesDirty();
@@ -2126,6 +2317,9 @@ void MeasurePlate(Plate& p) {
     if (std::isnan(current) || std::fabs(current - height) > 0.5) p.root.Height(height);
     p.left = p.width = -1;  // force ApplyPlate to write
     p.root.Visibility(wux::Visibility::Visible);
+    try {
+        UpdateHideBar(p);
+    } catch (...) {}
 
     // Room between the buttons for the dividers and the Recycle Bin, and File
     // Explorer moved into place.
@@ -2144,7 +2338,7 @@ void MeasurePlate(Plate& p) {
     float centerY = p.top + height / 2;
     auto placeDivider = [&](wuxc::Border const& divider, Icon const& icon) {
         float x = icon.left + icon.width + g_buttonMargin + g_dividerSpace / 2;
-        divider.Margin({origin.X + x - 0.5f, centerY - g_iconSize / 2, 0, 0});
+        divider.Margin({origin.X + x - 0.5f, centerY - g_dividerHeight / 2, 0, 0});
         divider.Visibility(wux::Visibility::Visible);
     };
 
@@ -2227,11 +2421,13 @@ void RemovePlates() {
         p.trashDrop.revoke();
         auto panel = p.panel.get();
         if (!panel) continue;
-        for (wux::UIElement el : {wux::UIElement(p.root), wux::UIElement(p.trash),
-                                  wux::UIElement(p.divider), wux::UIElement(p.appsDivider)}) {
+        for (wux::UIElement el : {wux::UIElement(p.root), wux::UIElement(p.hideBar),
+                                  wux::UIElement(p.trash), wux::UIElement(p.divider),
+                                  wux::UIElement(p.appsDivider)}) {
             uint32_t index;
             if (el && panel.Children().IndexOf(el, index)) panel.Children().RemoveAt(index);
         }
+        p.hideBar = nullptr;
     }
     g_plates->clear();
 }
@@ -2963,19 +3159,28 @@ void OnFrame() {
         if (t >= 1.0f) {
             g_hideProgress = g_lpHideTo;
             g_lpHideAnimationActive = false;
+            g_revealSpring.snap(1.0f - g_hideProgress);
             ApplyHideOffset();
         } else {
             settled = false;
         }
     } else {
-        // A concurrent change from the normal auto-hide logic takes over.
+        // Auto-hide: the reveal follows a critically damped spring (WACOS
+        // reveal_spring, omega 19), so it eases in and out and carries its
+        // velocity into a turn-around instead of starting over.
         g_lpHideAnimationActive = false;
-        if (g_hideProgress != hideTarget) {
-            float a = 1.0f - std::exp(-dt / 0.07f);
-            g_hideProgress += (hideTarget - g_hideProgress) * a;
-            if (std::fabs(hideTarget - g_hideProgress) < 0.002f) g_hideProgress = hideTarget;
+        float reveal = 1.0f - g_hideProgress;
+        if (std::fabs(g_revealSpring.value - reveal) > 0.00001f) {
+            g_revealSpring.snap(reveal);  // Launchpad moved it by hand
+        }
+        g_revealSpring.target = hideTarget != 0.0f ? 0.0f : 1.0f;
+        if (!g_revealSpring.settled()) {
+            float next = 1.0f - std::clamp(g_revealSpring.step(dt), 0.0f, 1.0f);
+            if (next != g_hideProgress) {
+                g_hideProgress = next;
+                ApplyHideOffset();
+            }
             settled = false;
-            ApplyHideOffset();
         }
     }
     bool hiddenFull = g_hideProgress >= 1.0f;
@@ -4345,7 +4550,8 @@ void ClipTaskbars();
 // Moves each taskbar's whole content down by the hide progress, out of the
 // bottom of its window.
 void ApplyHideOffset() {
-    float ty = g_hideProgress * (float)std::max(g_taskbarHeight, 100);
+    // WACOS dock.rs: hide = (1 - ease_in_out(reveal)) * (tile + pads + margin + 2).
+    float ty = HideOffsetY();
     for (auto& f : g_frames) {
         auto frame = f.get();
         auto root = frame ? frame.XamlRoot() : nullptr;
@@ -4357,6 +4563,20 @@ void ApplyHideOffset() {
             visual.Properties().InsertVector3(L"Translation", {0, ty, 0});
         } catch (...) {}
     }
+    bool barsShown = false, barsHidden = false;
+    for (auto& p : *g_plates) {
+        try {
+            UpdateHideBar(p);
+        } catch (...) {}
+        if (p.hideBar) {
+            bool v = p.hideBar.Visibility() == wux::Visibility::Visible;
+            barsShown = barsShown || v;
+            barsHidden = barsHidden || !v;
+        }
+    }
+    // The window region has to make room for the bar as soon as it shows (and
+    // let it go when it's gone): the region is otherwise the dock's column.
+    if (barsShown != barsHidden) ClipTaskbars();
 }
 
 void UnhookThumbnails();
@@ -4371,6 +4591,7 @@ void ResetAll() {
     g_dockHidden = false;
     g_launchpadOpen = false;
     g_hideProgress = 0;
+    g_revealSpring.snap(1.0f);
     g_lpHideAnimationActive = false;
     g_lpHideFrom = g_lpHideTo = g_lpHideElapsed = g_lpHideDuration = 0.0f;
     g_hiddenFull = false;
@@ -5255,7 +5476,9 @@ void WINAPI TaskListButton_OverlayIcon_Hook(void* pThis, void* stream) {
 // Their icon is shown at the dock's icon size, not the loading size.
 SetDouble_t ExperienceToggleButton_IconHeight_Original;
 void WINAPI ExperienceToggleButton_IconHeight_Hook(void* pThis, double height) {
-    if (g_iconLoadSize > 0 && height > 16) height = g_iconSize;
+    // Windows' own icons (Task View, the Start icon under Launchpad's cover)
+    // are drawn at 80% of the tile.
+    if (g_iconLoadSize > 0 && height > 16) height = g_windowIconSize;
     ExperienceToggleButton_IconHeight_Original(pThis, height);
 }
 
@@ -5288,7 +5511,7 @@ void WINAPI ExperienceToggleButton_UpdateButtonPadding_Hook(void* pThis) {
 // Taskbar extensions such as widgets: shown at the dock's icon size too.
 SetDouble_t TaskbarComponentHost_IconHeight_Original;
 void WINAPI TaskbarComponentHost_IconHeight_Hook(void* pThis, double height) {
-    if (g_iconLoadSize > 0 && height > 16) height = g_iconSize;
+    if (g_iconLoadSize > 0 && height > 16) height = g_windowIconSize;
     TaskbarComponentHost_IconHeight_Original(pThis, height);
 }
 
@@ -5499,10 +5722,33 @@ void ClipTaskbars() {
         constexpr float kPad = 24;  // the plate may be a frame behind
         bool found = false;
         float left = 0, right = 0;
+        std::vector<RECT> bars;  // the hidden dock's edge bar, in window pixels
         for (auto& p : *g_plates) {
             auto panel = p.panel.get();
             if (!panel || !p.root || p.root.Visibility() != wux::Visibility::Visible) continue;
             if (std::fabs(panel.ActualWidth() * scale - w) > 2) continue;
+            if (p.hideBar && p.hideBar.Visibility() == wux::Visibility::Visible &&
+                p.hideBarWidth > 0) {
+                try {
+                    auto xroot = panel.XamlRoot();
+                    auto content = xroot ? xroot.Content() : nullptr;
+                    if (content) {
+                        // The bar's layout spot: its margin in the panel plus
+                        // the panel's place in the content. ApplyHideOffset
+                        // slides the content down and the bar back up by the
+                        // same amount, so this is where it's really drawn.
+                        auto ppos = panel.TransformToVisual(content).TransformPoint({0, 0});
+                        float bx = (float)ppos.X + p.hideBarLeft;
+                        float by = (float)ppos.Y + p.hideBarTop;
+                        float bw = p.hideBarWidth;
+                        RECT r{(LONG)std::floor(bx * scale), (LONG)std::floor(by * scale),
+                               (LONG)std::ceil((bx + bw) * scale),
+                               (LONG)std::ceil((by + 5.0f) * scale)};
+                        InflateRect(&r, 2, 2);
+                        bars.push_back(r);
+                    }
+                } catch (...) {}
+            }
             float l = p.baseLeft, r = p.baseLeft + p.baseWidth;
             if (p.width > 0) {
                 l = std::min(l, p.left);
@@ -5535,7 +5781,8 @@ void ClipTaskbars() {
             // No tray: only the dock itself is left.
             rects.push_back({x0, g_dockExpanded ? 0 : h - strip, x1, h});
         }
-        if (g_autoHide && g_hiddenFull) rects = {RECT{0, 0, 0, 0}};  // hidden: nothing
+        if (g_autoHide && g_hiddenFull) rects.clear();  // hidden: only the edge bar
+        for (auto& r : bars) rects.push_back(r);
 
         ClipState state;
         state.rects = std::move(rects);
@@ -5604,29 +5851,19 @@ void GlassTick() {
 }
 
 // ---- Auto-hide: watching the pointer ----
+// The engine is WACOS's (dock.rs want_hidden / window_over_dock): the dock
+// stays out while the pointer is at the bottom edge of the dock's monitor
+// (within 1 px of it, or, once the dock is more than half out, within the
+// dock's height + 30 of it) and hides as soon as the pointer leaves that
+// zone; in smart mode it does that only while the front window covers the
+// dock's area. Touching the bottom edge brings it back. The slide itself is
+// the critically damped spring above (see OnFrame).
 // Polled by a timer on the taskbar's thread, rather than from pointer events:
-// while the dock is hidden its window catches none. The dock hides a moment
-// after the pointer leaves it; to show it again, the pointer must be pushed
-// down against the bottom edge of the screen. The pointer can't move past the
-// edge, so the push is measured from the mouse's raw movement (WM_INPUT),
-// which keeps coming while the pointer is stopped there.
+// while the dock is hidden its window catches none.
 
 constexpr UINT_PTR kAutoHideTimer = 1;
 constexpr UINT_PTR kThumbTimer = 3;
 constexpr UINT_PTR kHealTimer = 4;
-constexpr ULONGLONG kHideDelayMs = 350;
-
-ULONGLONG g_edgeSince = 0;    // when the pointer reached the bottom edge
-constexpr ULONGLONG kPushWindowMs = 250;      // a push stops counting after this long without movement
-constexpr ULONGLONG kMouseRecentMs = 500;     // raw mouse movement this recent = a mouse is in use
-constexpr ULONGLONG kTouchpadRestMs = 400;    // touchpads: how long to rest on the edge instead
-long g_pushAccum = 0;         // raw movement pushed down against the edge so far
-ULONGLONG g_lastPushTick = 0; // when that movement last grew
-ULONGLONG g_lastRawTick = 0;  // when the mouse last reported movement
-bool g_pointerAtEdge = false; // as of the last tick
-bool g_edgeByMouse = false;   // the pointer got to the edge with a mouse, not a touchpad
-ULONGLONG g_leaveSince = 0;   // when the pointer left the dock
-bool g_needEdgeRelease = false;  // just hidden with the pointer on the edge
 // Set by the MacOS Minimize Animation mod (WinMac.Dock.GenieReveal.v1): keep
 // the dock shown until the genie animation has finished.
 ULONGLONG g_genieRevealUntil = 0;
@@ -5658,52 +5895,204 @@ bool IsStartMenuWindow(HWND w) {
     return result;
 }
 
-// Whether any window is maximized on `monitor`: any visible, not minimized,
-// not cloaked (other virtual desktops, suspended apps) top-level window, not
-// just the active one. Not checked more than every 200 ms, since it walks
-// every window.
-bool MaximizedOn(HMONITOR monitor) {
-    struct Cache { HMONITOR monitor; ULONGLONG when; bool result; };
-    static std::vector<Cache> cache;
-    ULONGLONG now = GetTickCount64();
-    for (auto& c : cache) {
-        if (c.monitor == monitor && now - c.when < 200) return c.result;
+// ---- "Is a window over the dock?" (WACOS dock.rs window_over_dock) ----
+// Shell surfaces that are the desktop, not apps: WACOS mesa::is_desk_class
+// (the desk) and the taskbar's own windows, plus the XAML islands and helper
+// windows Explorer keeps around.
+bool IsDeskClass(PCWSTR cls) {
+    return !_wcsicmp(cls, L"Progman") || !_wcsicmp(cls, L"WorkerW");
+}
+
+bool IsShellCoverClass(PCWSTR cls) {
+    static const PCWSTR kSkip[] = {
+        L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
+        L"MultitaskingViewFrame", L"XamlExplorerHostIslandWindow",
+        L"XamlExplorerHostIslandWindow_WASDK", L"Windows.UI.Core.CoreWindow",
+        L"Shell_InputSwitchTopLevelWindow", L"ForegroundStaging", L"WhTopMenuBar",
+        L"Shell_LightDismissOverlay", L"ThumbnailDeviceHelperWnd",
+        L"EdgeUiInputTopWndClass", L"DummyDWMListenerWindow",
+    };
+    for (auto skip : kSkip) {
+        if (!_wcsicmp(cls, skip)) return true;
     }
+    return !_wcsnicmp(cls, L"Windhawk", 8);  // the mods' own windows
+}
 
-    struct Search { HMONITOR monitor; bool found; } search{monitor, false};
-    EnumWindows(
-        [](HWND w, LPARAM l) -> BOOL {
-            auto* search = (Search*)l;
-            if (!IsWindowVisible(w) || IsIconic(w) || !IsZoomed(w)) return TRUE;
-            if (GetWindowLong(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
-            DWORD cloaked = 0;
-            if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
-                cloaked) {
-                return TRUE;
-            }
-            WCHAR cls[32];
-            if (GetClassName(w, cls, ARRAYSIZE(cls)) &&
-                (!_wcsicmp(cls, L"Shell_TrayWnd") || !_wcsicmp(cls, L"Shell_SecondaryTrayWnd") ||
-                 !_wcsicmp(cls, L"Progman") || !_wcsicmp(cls, L"WorkerW"))) {
-                return TRUE;
-            }
-            if (MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == search->monitor) {
-                search->found = true;
-                return FALSE;
-            }
-            return TRUE;
-        },
-        (LPARAM)&search);
-
-    for (auto& c : cache) {
-        if (c.monitor == monitor) {
-            c.when = now;
-            c.result = search.found;
-            return search.found;
+// WACOS apps.rs lone_owned: a window with an owner that stands alone (its
+// owner is hidden, or not an app of its own) still counts as the app's window.
+bool IsLoneOwned(HWND w) {
+    HWND owner = GetWindow(w, GW_OWNER);
+    if (!owner || !IsWindowVisible(w)) return false;
+    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    LONG_PTR st = GetWindowLongPtrW(w, GWL_STYLE);
+    if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return false;
+    if ((st & WS_CAPTION) != WS_CAPTION && !GetPropW(w, L"MacJanela")) return false;
+    HWND root = GetAncestor(w, GA_ROOTOWNER);
+    if (!root || root == w) return false;
+    for (HWND o = owner; o; o = GetWindow(o, GW_OWNER)) {
+        if (!IsWindowVisible(o)) continue;
+        DWORD cl = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(o, DWMWA_CLOAKED, &cl, sizeof(cl))) && cl) {
+            continue;
+        }
+        LONG_PTR oex = GetWindowLongPtrW(o, GWL_EXSTYLE);
+        if ((oex & WS_EX_APPWINDOW) ||
+            (!(oex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) && !GetWindow(o, GW_OWNER) &&
+             GetWindowTextLengthW(o) > 0)) {
+            return false;  // the owner already shows as an app of its own
         }
     }
-    cache.push_back({monitor, now, search.found});
-    return search.found;
+    return true;
+}
+
+// WACOS apps.rs is_taskbar_window: a window Windows would put on the taskbar
+// (the Alt+Tab rules). `shellPid` is the taskbar's process: all of Explorer's
+// windows are the shell, not an app (WACOS is_shell_window / nossa).
+bool IsTaskbarWindow(HWND h, DWORD shellPid) {
+    if (!IsWindowVisible(h)) return false;
+    DWORD pid = 0;
+    if (shellPid) {
+        GetWindowThreadProcessId(h, &pid);
+        if (pid == shellPid) return false;
+    }
+    LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    HWND owner = GetWindow(h, GW_OWNER);
+    bool lone = false;
+    if (ex & WS_EX_APPWINDOW) {
+        // app-styled: counts whatever owns it
+    } else if (owner && IsLoneOwned(h)) {
+        lone = true;
+    } else if (owner || (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) {
+        return false;
+    }
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) {
+        return false;
+    }
+    WCHAR cls[64];
+    if (GetClassNameW(h, cls, ARRAYSIZE(cls)) && IsShellCoverClass(cls)) return false;
+    return GetWindowTextLengthW(h) > 0 || lone;
+}
+
+// WACOS dock.rs window_over_dock: does the topmost app window on the dock's
+// monitor (or a dialog of that app: any window of the same root owner) reach
+// into the dock's footprint? Checked at most every 100 ms, like WACOS's
+// cover_at. Deliberate simplifications: WACOS also lets a just-opened app
+// (within 15 s) count while the desktop is in front, and falls back to the
+// foreground window's root when there is no app window at all; neither is
+// ported (no per-app "opened at" list here).
+bool CoveredOn(HWND tb, HMONITOR monitor, RECT const& dock) {
+    static HMONITOR cMon = nullptr;
+    static RECT cDock{};
+    static ULONGLONG cWhen = 0;
+    static bool cResult = false;
+    ULONGLONG now = GetTickCount64();
+    if (cWhen && cMon == monitor && EqualRect(&cDock, &dock) && now - cWhen < 100) {
+        return cResult;
+    }
+    DWORD shellPid = 0;
+    GetWindowThreadProcessId(tb, &shellPid);
+
+    // The frontmost app window on the dock's monitor (z-order, top to bottom).
+    struct Top {
+        HMONITOR monitor;
+        DWORD shellPid;
+        HWND hwnd;
+    } top{monitor, shellPid, nullptr};
+    EnumWindows(
+        [](HWND w, LPARAM l) -> BOOL {
+            auto* t = (Top*)l;
+            if (!IsTaskbarWindow(w, t->shellPid)) return TRUE;
+            if (MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) != t->monitor) return TRUE;
+            if (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST) return TRUE;
+            t->hwnd = w;
+            return FALSE;
+        },
+        (LPARAM)&top);
+
+    // mesa_na_frente: the desktop has focus on the dock's monitor -> the dock
+    // stays out (nothing counts as covering it).
+    bool deskInFront = false;
+    if (HWND fg = GetForegroundWindow()) {
+        HWND fgRoot = GetAncestor(fg, GA_ROOTOWNER);
+        WCHAR cls[64];
+        deskInFront = fgRoot && GetClassNameW(fgRoot, cls, ARRAYSIZE(cls)) &&
+                      IsDeskClass(cls) &&
+                      MonitorFromWindow(fgRoot, MONITOR_DEFAULTTONEAREST) == monitor;
+    }
+
+    bool covered = false;
+    if (top.hwnd && !deskInFront) {
+        HWND root = GetAncestor(top.hwnd, GA_ROOTOWNER);
+        if (!root) root = top.hwnd;
+        struct Hit {
+            HWND root;
+            RECT dock;
+            DWORD shellPid;
+            bool hit;
+        } hit{root, dock, shellPid, false};
+        EnumWindows(
+            [](HWND w, LPARAM l) -> BOOL {
+                auto* h = (Hit*)l;
+                if (!IsWindowVisible(w) || IsIconic(w)) return TRUE;
+                if (GetAncestor(w, GA_ROOTOWNER) != h->root) return TRUE;
+                LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+                if (!IsTaskbarWindow(w, h->shellPid)) {
+                    // Not an app window: only an owned dialog counts, and
+                    // only if it isn't a tool/no-activate/transparent or
+                    // cloaked helper.
+                    if (!GetWindow(w, GW_OWNER) ||
+                        (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT))) {
+                        return TRUE;
+                    }
+                    DWORD cl = 0;
+                    if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cl, sizeof(cl))) && cl) {
+                        return TRUE;
+                    }
+                }
+                RECT r{};
+                if (FAILED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))) &&
+                    !GetWindowRect(w, &r)) {
+                    return TRUE;
+                }
+                RECT x;
+                if (IntersectRect(&x, &r, &h->dock)) {
+                    h->hit = true;
+                    return FALSE;
+                }
+                return TRUE;
+            },
+            (LPARAM)&hit);
+        covered = hit.hit;
+    }
+    cMon = monitor;
+    cDock = dock;
+    cWhen = now;
+    cResult = covered;
+    return covered;
+}
+
+// The dock's footprint on its monitor, in screen pixels: the plate (WACOS
+// dock.rs: bg.left..right) and the strip up from the bottom edge
+// (win_h - (tile + pads + margin)..win_h). Falls back to the whole window
+// when the plate hasn't been measured yet.
+RECT DockFootprint(RECT const& win, MONITORINFO const& mi, UINT dpi) {
+    double scale = dpi / 96.0;
+    float left = -1, right = -1;
+    for (auto& p : *g_plates) {
+        auto panel = p.panel.get();
+        if (!panel || !p.root || p.root.Visibility() != wux::Visibility::Visible) continue;
+        if (std::fabs(panel.ActualWidth() * scale - (win.right - win.left)) > 2) continue;
+        if (p.baseWidth <= 0) continue;
+        left = left < 0 ? p.baseLeft : std::min(left, p.baseLeft);
+        right = right < 0 ? p.baseLeft + p.baseWidth
+                          : std::max(right, p.baseLeft + p.baseWidth);
+    }
+    int strip = std::min((int)(win.bottom - win.top), StripHeight(dpi));
+    int top = std::max((int)(mi.rcMonitor.bottom - strip), (int)win.top);
+    if (left < 0) return RECT{win.left, top, win.right, mi.rcMonitor.bottom};
+    return RECT{win.left + (LONG)std::floor(left * scale), top,
+                win.left + (LONG)std::ceil(right * scale), mi.rcMonitor.bottom};
 }
 
 // True when Task View (Win+Tab) is the foreground window. It's a XAML island
@@ -5720,17 +6109,17 @@ bool IsTaskViewWindow(HWND w) {
     return GetWindowText(w, title, ARRAYSIZE(title)) > 0 && !_wcsicmp(title, L"Task View");
 }
 
-void SetDockHidden(bool hidden) {
+void SetDockHidden(bool hidden, bool snap = false) {
     if (g_dockHidden == hidden) return;
     g_dockHidden = hidden;
-    g_edgeSince = g_leaveSince = 0;
-    g_pushAccum = 0;
-    if (!hidden && g_hideProgress > 0.5f) {
-        // Coming back from (nearly) hidden: put the dock straight on screen
-        // instead of sliding it up. A click right as it appears (restoring a
-        // minimized window from a hidden dock) then lands on its icon instead
-        // of on the still-moving content, which ate the click.
+    if (!hidden && snap && g_hideProgress > 0.5f) {
+        // A minimize/restore genie is heading for the dock: put it straight
+        // on screen instead of sliding it up. A click right as it appears
+        // (restoring a minimized window from a hidden dock) then lands on its
+        // icon instead of on the still-moving content, which ate the click.
+        // Plain edge hover slides up on the spring, as WACOS does.
         g_hideProgress = 0;
+        g_revealSpring.snap(1.0f);
         ApplyHideOffset();
         if (g_hiddenFull) {
             g_hiddenFull = false;
@@ -5764,121 +6153,55 @@ void SetLaunchpadOpen(bool open, float durationFraction = 1.0f) {
     StartFrames();
 }
 
-// A mouse movement report. While the dock is hidden and the pointer is on the
-// edge, downward movement adds to the push; moving back up cancels it. It
-// comes either from this mod's own raw input or, when the other mod holds the
-// registration, passed on by it (see SharedRaw).
-void OnRawMouseMove(USHORT flags, LONG dx, LONG dy) {
-    if ((flags & MOUSE_MOVE_ABSOLUTE) || (!dx && !dy)) return;
-
-    ULONGLONG now = GetTickCount64();
-    g_lastRawTick = now;
-    if (!g_autoHide || g_unloading || !g_dockHidden || !g_pointerAtEdge || g_needEdgeRelease ||
-        !g_edgeByMouse) {
-        return;
-    }
-    if (dy > 0) {
-        g_pushAccum += dy;
-        g_lastPushTick = now;
-    } else if (dy < 0) {
-        g_pushAccum = 0;
-    }
-    if (g_pushAccum >= g_pushDistance) SetDockHidden(false);
-}
-
 // WM_INPUT, received because this mod holds the raw mouse registration.
 void OnRawMouse(HWND self, LPARAM lParam) {
     RAWMOUSE m;
     if (!SharedRaw::ReadMouse(lParam, m)) return;
     SharedRaw::Forward(m);  // the other mod may need it too
-    OnRawMouseMove(m.usFlags, m.lLastX, m.lLastY);
     SharedRaw::IdleCheck(self);  // nobody needs it any more: let go
 }
 
 void AutoHideTick() {
     if (!g_autoHide || g_unloading) return;
-    if (HWND w = g_modWindow) SharedRaw::Ensure(w);  // e.g. the other mod was unloaded
     POINT pt;
     if (!GetCursorPos(&pt)) return;
 
-    bool nearDock = false, atEdge = false, maximized = !g_hideOnlyMaximized;
+    // WACOS dock.rs want_hidden: the pointer is "near the edge" while it is
+    // on the dock's monitor within 1 px of the bottom edge (touching the edge
+    // is what brings the dock back), or, with the dock more than half out,
+    // within the dock's height + 30 of it (or the whole window while icons
+    // are magnified, since they rise out of it). In smart mode the dock only
+    // hides while a window covers its footprint.
+    bool revealOverHalf = g_hideProgress < 0.5f;
+    bool nearDock = false, covered = !g_hideOnlyMaximized;
     ForEachTaskbarWindow([&](HWND tb) {
         RECT win;
         MONITORINFO mi{sizeof(mi)};
-        if (!GetWindowRect(tb, &win) ||
-            !GetMonitorInfo(MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST), &mi)) {
-            return;
+        HMONITOR mon = MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST);
+        if (!GetWindowRect(tb, &win) || !GetMonitorInfo(mon, &mi)) return;
+        UINT dpi = GetDpiForWindow(tb);
+        double k = dpi / 96.0;
+        double zone = (g_dockHeight + 30.0) * k;
+        if (g_dockExpanded) zone = std::max(zone, (double)(win.bottom - win.top));
+        bool along = pt.x >= mi.rcMonitor.left && pt.x < mi.rcMonitor.right;
+        int dist = mi.rcMonitor.bottom - 1 - pt.y;
+        if (along && dist >= 0 && (dist <= 1 || (revealOverHalf && dist < zone))) nearDock = true;
+        if (g_hideOnlyMaximized && CoveredOn(tb, mon, DockFootprint(win, mi, dpi))) {
+            covered = true;
         }
-        if (g_hideOnlyMaximized &&
-            MaximizedOn(MonitorFromWindow(tb, MONITOR_DEFAULTTONEAREST))) {
-            maximized = true;
-        }
-        if (pt.x < mi.rcMonitor.left || pt.x >= mi.rcMonitor.right) return;
-        if (pt.y >= mi.rcMonitor.bottom - 1) atEdge = true;
-        if (g_dockHidden) return;
-        // Over the dock (and the tray, if it's shown), or, while icons are
-        // magnified, anywhere above it in the dock's column.
-        int left = win.left, right = win.right;
-        if (!g_showTray) {
-            for (auto& c : g_dockColumns) {
-                if (c.first == tb) {
-                    left = win.left + c.second.first;
-                    right = win.left + c.second.second;
-                }
-            }
-        }
-        int top = g_dockExpanded ? win.top : win.bottom - StripHeight(GetDpiForWindow(tb));
-        if (pt.x >= left && pt.x < right && pt.y >= top) nearDock = true;
     });
 
-    g_pointerAtEdge = atEdge;
     ULONGLONG now = GetTickCount64();
     HWND foreground = GetForegroundWindow();
     bool revealing = g_genieRevealUntil && now < g_genieRevealUntil;
     if (g_genieRevealUntil && !revealing) g_genieRevealUntil = 0;
-    if (revealing) {
-        // A minimize/restore/launch genie is heading for the dock: show it and
-        // keep it up until the animation is done (it posts the hold time).
+    if (revealing || IsStartMenuWindow(foreground) || IsTaskViewWindow(foreground) || !covered) {
+        // A minimize/restore/launch genie is heading for the dock, Start or
+        // Task View is open, or no window covers the dock (smart mode): keep
+        // the dock out.
         SetDockHidden(false);
-        g_needEdgeRelease = false;
-        g_leaveSince = g_edgeSince = 0;
-    } else if (IsStartMenuWindow(foreground) || IsTaskViewWindow(foreground)) {
-        // Start menu or Task View open: show the dock and keep it shown.
-        SetDockHidden(false);
-        g_needEdgeRelease = false;
-        g_leaveSince = g_edgeSince = 0;
-    } else if (!maximized) {
-        // Nothing maximized: the dock stays where it is.
-        SetDockHidden(false);
-        g_needEdgeRelease = false;
-        g_leaveSince = g_edgeSince = 0;
-    } else if (g_dockHidden) {
-        if (!atEdge) {
-            g_needEdgeRelease = false;
-            g_edgeSince = 0;
-            g_pushAccum = 0;
-        } else if (!g_needEdgeRelease) {
-            if (!g_edgeSince) {
-                // Just reached the edge. A mouse was moving a moment ago;
-                // a touchpad reports nothing, so it can only rest instead.
-                g_edgeSince = now;
-                g_edgeByMouse = now - g_lastRawTick < kMouseRecentMs;
-                g_pushAccum = 0;
-                if (g_edgeByMouse && g_pushDistance == 0) SetDockHidden(false);
-            } else if (!g_edgeByMouse) {
-                if (now - g_edgeSince >= kTouchpadRestMs) SetDockHidden(false);
-            } else if (g_pushAccum && now - g_lastPushTick > kPushWindowMs) {
-                g_pushAccum = 0;  // a push is one continuous shove
-            }
-        }
-    } else if (nearDock) {
-        g_leaveSince = 0;
     } else {
-        if (!g_leaveSince) g_leaveSince = now;
-        if (now - g_leaveSince >= kHideDelayMs) {
-            SetDockHidden(true);
-            g_needEdgeRelease = atEdge;
-        }
+        SetDockHidden(!nearDock);
     }
 }
 
@@ -5972,12 +6295,13 @@ void UpdateOverWindows() {
             else KillTimer(w, kThumbTimer);
             if (g_autoHide) {
                 SetTimer(w, kAutoHideTimer, 30, nullptr);
-                SharedRaw::Acquire(w);
             } else {
                 KillTimer(w, kAutoHideTimer);
-                SharedRaw::Release(w);
                 StartFrames();  // slide back, if it was hidden
             }
+            // The dock no longer reads the raw mouse; only keep a registration
+            // it may still hold going while the bar wants it (see SharedRaw).
+            SharedRaw::Release(w);
         }
     }
     UpdateAppBars();
@@ -7804,6 +8128,8 @@ void ApplyDockIcon(DockIcon& d) {
         d.applied = nullptr;
         d.original = nullptr;
     }
+    // Pack icons fill the tile, Windows' own icons are drawn at 80% of it.
+    ApplyIconSize(el);
 }
 
 void TrackDockIcon(wux::FrameworkElement const& button, wux::FrameworkElement const& icon) {
@@ -7849,6 +8175,7 @@ void PruneDockIcons() {
                     if (it->original) el.Source(it->original);
                     else el.ClearValue(wuxc::Image::SourceProperty());
                 }
+                ApplyIconSize(el);  // Windows' own icon again: 80% of the tile
             } catch (...) {}
         }
         it = g_dockIcons->erase(it);
@@ -7865,6 +8192,7 @@ void RestoreDockIcons() {
                 if (d.original) el.Source(d.original);
                 else el.ClearValue(wuxc::Image::SourceProperty());
             }
+            ApplyIconSize(el);
         } catch (...) {}
     }
     g_dockIcons->clear();
@@ -11675,6 +12003,17 @@ void GuardTick(HWND w) {
 
 }  // namespace Launchpad
 
+// Pack icons (macOS art) fill the tile; Windows' own icons are drawn at 80%
+// of it (kWinIconArt). Defined here because it reads g_dockIcons.
+float TileArtSize(wux::FrameworkElement const& el) {
+    if (auto img = el.try_as<wuxc::Image>()) {
+        for (auto& d : *Launchpad::g_dockIcons) {
+            if (d.applied && d.image.get() == img) return g_iconSize;
+        }
+    }
+    return g_windowIconSize;
+}
+
 // ---- What the rest of the mod calls ----
 
 void LaunchpadRequestToggle() {
@@ -11807,19 +12146,7 @@ bool LaunchpadModMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
 LRESULT CALLBACK ModWindowProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (LaunchpadModMessage(msg, wParam, lParam)) return 0;
-    if (msg == SharedRaw::Msg()) {
-        // The mouse's movement, passed on by the other mod (see SharedRaw).
-        if (!g_unloading) {
-            try {
-                if (wParam == SharedRaw::kTakeOver) {
-                    if (g_autoHide) SharedRaw::Acquire(hWnd);
-                } else {
-                    OnRawMouseMove((USHORT)wParam, (short)LOWORD(lParam), (short)HIWORD(lParam));
-                }
-            } catch (...) {}
-        }
-        return 0;
-    }
+    if (msg == SharedRaw::Msg()) return 0;  // the bar took the mouse over (SharedRaw)
     switch (msg) {
         case kAppBarMessage:
             if (wParam == ABN_POSCHANGED) ScheduleOverWindows(false);
@@ -13581,10 +13908,7 @@ void GenieReveal(ULONGLONG hold) {
     ULONGLONG until = GetTickCount64() + hold + 100;
     if (until > g_genieRevealUntil) g_genieRevealUntil = until;
     if (g_autoHide) {
-        SetDockHidden(false);
-        g_needEdgeRelease = false;
-        g_leaveSince = g_edgeSince = 0;
-        g_pushAccum = 0;
+        SetDockHidden(false, true);
         StartFrames();
     }
 }
@@ -14296,7 +14620,6 @@ void LoadSettings() {
     g_autoHide = Wh_GetIntSetting(L"behavior.autoHide");
     g_showTray = Wh_GetIntSetting(L"items.systemTray");
     g_hideOnlyMaximized = Wh_GetIntSetting(L"behavior.onlyWhenMaximized");
-    g_pushDistance = std::clamp(Wh_GetIntSetting(L"behavior.pushDistance"), 0, 1000);
     g_hideNames = Wh_GetIntSetting(L"behavior.hideNames");
     g_thumbnailsOnDock = Wh_GetIntSetting(L"behavior.thumbnailsOnDock");
     g_hideThumbnails = Wh_GetIntSetting(L"behavior.hideThumbnailsV2");
