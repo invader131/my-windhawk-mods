@@ -1,13 +1,14 @@
 # AI Voice Typing — relay fork + Cloudflare Worker
 
-Makes the Windhawk mod **AI Voice Typing** work from a Belarusian IP **without a
-VPN**: the mod's requests go to a tiny Cloudflare Worker you own, which forwards
-them to Gemini / Mistral / OpenRouter / Groq / OpenAI.
+Makes the Windhawk mod **AI Voice Typing** work from a country where the
+providers are blocked **without a VPN**: the mod's requests go to a tiny
+Cloudflare Worker you own, which forwards them to Gemini / Mistral / OpenRouter
+/ Groq / OpenAI.
 
-**Which providers work from Belarus (verified with the real keys through the
-deployed Worker):**
+**Which providers work from a restricted country (verified with the real keys
+through the deployed Worker):**
 
-| Provider | Direct from BY | Through the Worker from BY |
+| Provider | Direct from a restricted country | Through the Worker |
 | --- | --- | --- |
 | Google Gemini (speech **and** text) | `400 User location is not supported for the API use` | **works** (`200`) |
 | Groq | `403 Forbidden` | `403 Forbidden` — see below |
@@ -15,16 +16,16 @@ deployed Worker):**
 | Mistral / OpenRouter | works | works |
 
 Groq and OpenAI sit behind Cloudflare themselves, and Cloudflare forwards the
-visitor's country (`CF-IPCountry: BY`) on a Worker's subrequest to a
-Cloudflare-fronted host. So a Cloudflare Worker **cannot** unblock them from a
-Belarusian IP (overriding the header does not help; raw sockets cannot reach
-Cloudflare-fronted hosts either). The fork keeps the stored provider order by
+visitor's country (`CF-IPCountry: <country code>`) on a Worker's subrequest to
+a Cloudflare-fronted host. So a Cloudflare Worker **cannot** unblock them from
+a restricted country (overriding the header does not help; raw sockets cannot
+reach Cloudflare-fronted hosts either). The fork keeps the stored provider order by
 default — **Groq first, Gemini as the backup** the mod falls back to when Groq
 returns its `403`; each dictation therefore spends one failed Groq round-trip
 before Gemini answers. If you would rather skip that attempt, run the installer
 with `-GeminiFirst` (or reorder the providers in the mod's Providers page). The
-Groq/OpenAI keys stay stored and work when you are outside BY (e.g. over a VPN,
-or through a non-Cloudflare relay later, see the last section).
+Groq/OpenAI keys stay stored and work when you are outside that country (e.g.
+over a VPN, or through a non-Cloudflare relay later, see the last section).
 
 Nothing runs on the PC in the background: the Worker is serverless (free plan,
 no card, 100,000 requests/day; idle costs nothing), your provider keys stay
@@ -137,8 +138,9 @@ empty to connect directly (identical to the store mod), or set it to the Worker
 URL to route every built-in provider (Groq, Gemini, OpenRouter, Mistral, OpenAI)
 through the relay. "Test text" / "Test voice" also use the relay. The saved
 order (`sttOrder`, `llmOrder`) is **Groq first with Gemini as the backup**, so
-from Belarus a dictation first tries Groq (the relay answers `403`) and then
-falls back to Gemini; pass `-GeminiFirst` to the installer (or reorder in
+from a restricted country a dictation first tries Groq (the relay answers
+`403`) and then falls back to Gemini; pass `-GeminiFirst` to the installer (or
+reorder in
 Providers) if you want Gemini tried first.
 
 ## Rollback
@@ -206,24 +208,26 @@ hotkeys).
   worked, the Providers page looked like empty boxes). The fork adds
   `WS_CLIPCHILDREN` to the `CreateWindowEx` in `SettingsWindow::Open`
   (`WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN`), one line, no other changes.
-* **Why not Groq from BY?** Cloudflare attaches the original visitor's country
-  to a Worker's fetch() when the destination is itself on Cloudflare (Groq,
-  OpenAI, a trace to `www.cloudflare.com` shows `loc=BY` even from the Worker).
-  Setting `CF-IPCountry` / `CF-Connecting-IP` on the outgoing request is ignored,
-  a Durable Object subrequest behaves the same, and raw TCP sockets cannot
-  connect to Cloudflare-fronted hosts (`proxy request failed … HTTP-based
-  service`). Gemini (`generativelanguage.googleapis.com`, Google's own network)
-  simply sees the Worker's Cloudflare egress address and works from BY.
-  If Groq is ever required from BY, the same request format can be sent to a
-  non-Cloudflare relay instead (for example a Deno Deploy or Vercel function, or
-  a Google Apps Script web app) — point `relayUrl` at it; the Worker code is
-  plain Fetch API and ports almost unchanged.
-* Verified on the deployed Worker: from Belarusian Beltelecom and A1 probes
-  Gemini is reachable through the relay (valid key: `200` on `/models`, chat
-  completion `200`, and the mod's `input_audio` transcription request `200`),
-  while the same key directly from BY gets `400 User location is not supported
-  for the API use`; through the relay Groq answers `403 Forbidden` in exactly
-  the same shape as a direct BY request (no change). Wrong token → `404`.
+* **Why not Groq from a restricted country?** Cloudflare attaches the original
+  visitor's country to a Worker's fetch() when the destination is itself on
+  Cloudflare (Groq, OpenAI, a trace to `www.cloudflare.com` shows the country
+  code in `loc=` even from the Worker). Setting `CF-IPCountry` /
+  `CF-Connecting-IP` on the outgoing request is ignored, a Durable Object
+  subrequest behaves the same, and raw TCP sockets cannot connect to
+  Cloudflare-fronted hosts (`proxy request failed … HTTP-based service`).
+  Gemini (`generativelanguage.googleapis.com`, Google's own network) simply
+  sees the Worker's Cloudflare egress address and works from there.
+  If Groq is ever required from such a country, the same request format can be
+  sent to a non-Cloudflare relay instead (for example a Deno Deploy or Vercel
+  function, or a Google Apps Script web app) — point `relayUrl` at it; the
+  Worker code is plain Fetch API and ports almost unchanged.
+* Verified on the deployed Worker: from local ISP probes in a restricted
+  country Gemini is reachable through the relay (valid key: `200` on `/models`,
+  chat completion `200`, and the mod's `input_audio` transcription request
+  `200`), while the same key directly from that country gets `400 User location
+  is not supported for the API use`; through the relay Groq answers
+  `403 Forbidden` in exactly the same shape as a direct request (no change).
+  Wrong token → `404`.
 * Free plan: 100,000 Worker requests/day, 10 ms CPU per request — dictation
   uses a handful of requests per phrase, so this is plenty.
 * If the fork's config is edited directly in the registry
@@ -231,12 +235,13 @@ hotkeys).
   restart Windhawk (`windhawk.exe -restart -tray-only`) or change a setting in
   the mod UI so the running host reloads the config; the mod only saves its
   config when a setting changes, so a direct edit survives a restart.
-* To check the relay from the PC (works from Belarus without a VPN), call the
-  relay with a dummy key: `GET <relay-url>/generativelanguage.googleapis.com/v1beta/models?key=invalid`
+* To check the relay from the PC (works from a restricted country without a
+  VPN), call the relay with a dummy key:
+  `GET <relay-url>/generativelanguage.googleapis.com/v1beta/models?key=invalid`
   answers `400` with Google's JSON error when the token and route are right;
   a wrong token answers `404 {"error":"relay: not found"}`.
 * If the deployed `*.workers.dev` host is ever blocked by the ISP (it was
-  reachable from Beltelecom/A1 when checked), attach a custom domain to the
+  reachable from local ISPs when checked), attach a custom domain to the
   Worker in the Cloudflare dashboard and use that URL as the Relay URL — no mod
   change needed.
 * The Worker's `RELAY_TOKEN` is a credential too: `deploy-info.json` and this
