@@ -18,10 +18,10 @@
       5. with -RelayUrl, write that URL as relayUrl in the copied config; the
          stored provider order is kept (Groq first, Gemini the backup the mod
          falls back to), unless -GeminiFirst moves "gemini" to the front of
-         sttOrder and llmOrder: from Belarus Groq and OpenAI stay blocked
-         through the Cloudflare Worker (it forwards the visitor's country to
-         Cloudflare-fronted upstreams), so -GeminiFirst avoids the failed
-         Groq attempt; Gemini works through the relay
+         sttOrder and llmOrder: from a restricted country Groq and OpenAI stay
+         blocked through the Cloudflare Worker (it forwards the visitor's
+         country to Cloudflare-fronted upstreams), so -GeminiFirst avoids the
+         failed Groq attempt; Gemini works through the relay
       6. disable the store mod ai-voice-typing (its storage stays untouched,
          so rollback is just re-enabling it)
       7. restart Windhawk (tray-only) and report whether the fork DLL loaded
