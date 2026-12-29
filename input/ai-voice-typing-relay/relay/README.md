@@ -171,6 +171,12 @@ hotkeys).
   `kGroqApi` constant. Chat, transcription (Groq/OpenAI/Mistral multipart,
   Gemini audio-in-chat), OpenRouter attribution headers and the key tests all
   already went through `ProviderBase`.
+* `SettingsWindow::Open` creates the settings window with `WS_CLIPCHILDREN`.
+  Without it the Direct2D `ID2D1HwndRenderTarget` (which presents over the
+  whole client area) painted on top of the native child `Edit` controls, so the
+  text fields (API keys, model names, Relay URL) looked empty — no text, no
+  placeholder, no caret — even though they took input. The same call and bug
+  exist upstream v1.0.0; the fork carries the one-line fix.
 
 ## Worker behaviour
 
@@ -191,6 +197,15 @@ hotkeys).
 
 ## Good to know
 
+* **Settings window text fields (fixed in the fork source).** The fork's
+  settings window draws its whole page with a Direct2D `ID2D1HwndRenderTarget`
+  presented over the client area, and hosts the text fields as native child
+  `Edit` controls. Upstream v1.0.0 creates that window with plain
+  `WS_OVERLAPPEDWINDOW`, so the Direct2D surface painted over the fields and
+  their text/placeholder/caret stayed invisible (typing and saving still
+  worked, the Providers page looked like empty boxes). The fork adds
+  `WS_CLIPCHILDREN` to the `CreateWindowEx` in `SettingsWindow::Open`
+  (`WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN`), one line, no other changes.
 * **Why not Groq from BY?** Cloudflare attaches the original visitor's country
   to a Worker's fetch() when the destination is itself on Cloudflare (Groq,
   OpenAI, a trace to `www.cloudflare.com` shows `loc=BY` even from the Worker).

@@ -12213,10 +12213,13 @@ void SettingsWindow::Open(Page page) {
     // (Within the screen's work area, on a small or very scaled screen too.)
     const int w = std::min<int>(MulDiv(1040, dpiX, 96), work.right - work.left);
     const int h = std::min<int>(MulDiv(720, dpiX, 96), work.bottom - work.top);
+    // (The Direct2D surface is presented over the whole client area: without
+    // WS_CLIPCHILDREN it paints on top of the native Edit fields, so their
+    // text, placeholder and caret stay invisible even though they take input.)
     m_hwnd = CreateWindowEx(
         0, kSettingsClass,
         T(L"AI Voice Typing", L"Digitação por Voz com IA"),
-        WS_OVERLAPPEDWINDOW, (work.left + work.right - w) / 2,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, (work.left + work.right - w) / 2,
         (work.top + work.bottom - h) / 2, w, h, nullptr, nullptr, g_module, this);
     if (!m_hwnd) {
         Log(L"Settings window not created: %u", GetLastError());
